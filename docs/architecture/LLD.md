@@ -1,0 +1,334 @@
+# Low-Level Design — IntegrAI (Phase 1)
+
+- **Status:** describes the code and configuration actually present in this repository as of
+  2026-12-17. Planned extension points are marked “planned”.
+- **Related:** [HLD.md](HLD.md), [ADR index](decisions/README.md),
+  [TESTING_STRATEGY.md](../engineering/TESTING_STRATEGY.md).
+
+## 1. Repository layout
+
+```text
+apps/api/
+  pyproject.toml            package metadata, deps, ruff/mypy/pytest config
+  uv.lock                   locked Python dependencies (34 packages incl. dev)
+  .python-version           3.13
+  .env.example              INTEGRAI_* template
+  Dockerfile, .dockerignore
+  src/integrai_api/
+    __init__.py             __version__ = "0.1.0"
+    __main__.py             uvicorn runner used by the container
+    main.py                 ASGI app instance for uvicorn integrai_api.main:app
+    app.py                  create_app() application factory
+    core/
+      config.py             Settings(BaseSettings), get_settings()
+      request_context.py    ContextVar request ID helpers
+      logging.py            JsonFormatter, configure_logging(), loggers
+      middleware.py         RequestContextMiddleware
+      errors.py             ErrorCode, AppError, handlers, register_exception_handlers()
+    db/mongo.py             MongoManager
+    api/
+      dependencies.py       get_mongo_manager()
+      health.py             /health/live, /health/ready
+    schemas/health.py       LiveResponse, ReadinessChecks, ReadinessResponse
+  tests/
+    conftest.py             isolation, settings, app, client fixtures
+    unit/                   config, logging, middleware, errors
+    integration/            health endpoints + live MongoDB test
+apps/web/
+  package.json, package-lock.json, tsconfig.json, next.config.ts
+  eslint.config.mjs, .prettierrc.json, .prettierignore, postcss.config.mjs
+  vitest.config.ts, .env.example, Dockerfile, .dockerignore
+  src/
+    app/                    layout.tsx, page.tsx, globals.css, icon.svg
+    components/             brand, site-header, section-intro, capability-card, platform-status
+    lib/                    env.ts, health.ts
+  tests/                    setup.ts, test-helpers.ts, env/health/page/platform-status tests
+infra/mongo/init.js         idempotent local app-user bootstrap
+docker-compose.yml          mongo + api + web
+Makefile                    developer commands
+.github/workflows/ci.yml    CI jobs
+```
+
+## 2. Backend design
+
+### 2.1 Configuration (`core/config.py`)
+
+`Settings(BaseSettings)` uses `env_prefix="INTEGRAI_"`, `env_file=".env"` (relative to process CWD),
+`case_sensitive=False`, `extra="ignore"`.
+
+| Field                              | Type / literal                                   | Default                   | Notes |
+| ---------------------------------- | ------------------------------------------------ | ------------------------- | ----- |
+| `app_name`                         | `str`, 1–100                                     | `IntegrAI API`            | FastAPI title |
+| `environment`                      | `Literal["local","test","production"]`           | `local`                   | `production` disables `/docs` and `/openapi.json` |
+| `log_level`                        | `Literal["DEBUG","INFO","WARNING","ERROR","CRITICAL"]` | `INFO`              | Before-validator uppercases strings |
+| `host` / `port`                    | `str` / `int` 1–65535                            | `127.0.0.1` / `8000`      | Used by `python -m integrai_api` |
+| `mongodb_uri`                      | `SecretStr`, required                            | —                         | Must start `mongodb://` or `mongodb+srv://`, have a non-empty remainder not starting with `/`, `?`, `#`, and contain no whitespace |
+| `mongodb_database`                 | `str` pattern `^[A-Za-z0-9_-]{1,63}$`            | `integrai`                | Passed to PyMongo |
+| `mongodb_connect_timeout_ms`       | `int` 250–60000                                  | `3000`                    | PyMongo `connectTimeoutMS` |
+| `mongodb_server_selection_timeout_ms` | `int` 250–60000                               | `3000`                    | PyMongo `serverSelectionTimeoutMS` |
+| `cors_origins`                     | `Annotated[list[str], NoDecode]`                 | `["http://localhost:3000"]` | String env values are split on commas; each entry validated as http(s) URL with no path/credentials/query/fragment; trailing `/` stripped; list must be non-empty |
+
+`get_settings()` is `lru_cache`d; tests construct isolated `Settings(_env_file=None, ...)` instances
+and the autouse fixture removes ambient `INTEGRAI_*` env vars (keeping `INTEGRAI_TEST_*`).
+
+### 2.2 Application factory (`app.py`)
+
+`create_app(settings: Settings | None = None) -> FastAPI`:
+
+1. Resolves settings (`settings or get_settings()`).
+2. Calls `configure_logging(settings)`.
+3. Defines `lifespan`: constructs `MongoManager` from settings, assigns `app.state.mongo`, logs
+   `startup`; on shutdown awaits `mongo.close()` and logs `shutdown`.
+4. Creates `FastAPI` with title, version, description, `docs_url="/docs"` and
+   `openapi_url="/openapi.json"` only when `environment != "production"`, `redoc_url=None`.
+5. Attaches `resolved_settings` to `app.state.settings`.
+6. Adds `CORSMiddleware` (`allow_origins=settings.cors_origins`, `allow_credentials=False`,
+   `allow_methods=["GET"]`, `allow_headers=["Content-Type"]`, `expose_headers=["X-Request-ID"]`).
+7. Adds `RequestContextMiddleware` last so it is outermost and every response (including CORS
+   preflights and errors) receives a request ID and access log entry.
+8. Registers exception handlers and the health router.
+
+The factory enables isolated test apps and future alternate configurations without global state
+beyond logging.
+
+### 2.3 Entry points
+
+- `integrai_api.main:app = create_app()` for `uvicorn integrai_api.main:app`.
+- `integrai_api/__main__.py:main()` loads settings, creates the app, runs `uvicorn.run` with
+  `host`/`port` from settings, `log_config=None`, `access_log=False`, `server_header=False`.
+  The container command is `python -m integrai_api`.
+
+### 2.4 Request context and middleware (`core/request_context.py`, `core/middleware.py`)
+
+- Pure ASGI middleware (not `BaseHTTPMiddleware`) handling only `scope["type"] == "http"`.
+- Generates a fresh UUID4 per request; inbound `X-Request-ID` values are not trusted or reused.
+- Stores ID in `request.state.request_id` and a `ContextVar` (`_request_id_var`) so log records
+  emitted during the request inherit it via the formatter.
+- Sets `X-Request-ID` on `http.response.start` via `MutableHeaders`.
+- On normal completion emits one access log on `integrai.access`:
+  `event=request_completed`, `request_id`, `method`, `path` (no query string), `status_code`,
+  `duration_ms` (rounded to 2 decimals). Unhandled exceptions are logged only by the exception
+  handler; the middleware re-raises without an access entry to avoid duplicates.
+- Resets the context variable in `finally`.
+
+### 2.5 Structured logging (`core/logging.py`)
+
+- `JsonFormatter(service="integrai-api", environment=...)` emits single-line JSON with keys:
+  `timestamp` (UTC ISO-8601 with milliseconds and `Z`), `level`, `logger`, `message`, `service`,
+  `environment`, optional `request_id` (record attribute, else context), plus non-reserved `extra`
+  fields and `exception` / `stack_info` when present.
+- `configure_logging` installs a stdout `StreamHandler` on the root logger, clears existing
+  handlers, sets level from settings, re-routes `uvicorn`, `uvicorn.error` to propagate through the
+  JSON handler, disables `uvicorn.access`, and sets `httpx`, `httpx2`, `httpcore` to `WARNING` so
+  URLs with query strings are not logged.
+
+### 2.6 Errors (`core/errors.py`)
+
+| Exception type            | Status | `error.code`         | `error.message`                                         |
+| ------------------------- | ------ | -------------------- | ------------------------------------------------------- |
+| `AppError`                | as set | as set (`ErrorCode`) | safe message supplied by raiser; logs at ERROR if ≥500 |
+| `RequestValidationError`  | 422    | `validation_error`   | `Request validation failed.` with `details[]` of `location`, `message`, `type` (no raw input) |
+| `StarletteHTTPException`  | as set | `not_found` / `method_not_allowed` / `http_error` | Fixed safe message; framework `detail` is not exposed; `Allow` and other headers preserved |
+| `Exception`               | 500    | `internal_error`     | `An unexpected error occurred.`; exception + traceback logged with request ID |
+
+Envelope: `{"error": {"code", "message", "request_id", "details"?}}`, always with a matching
+`X-Request-ID` response header. `ErrorCode` values: `app_error`, `validation_error`, `not_found`,
+`method_not_allowed`, `http_error`, `internal_error`.
+
+### 2.7 MongoDB (`db/mongo.py`, `api/dependencies.py`)
+
+`MongoManager(uri, database, connect_timeout_ms, server_selection_timeout_ms)` creates
+`AsyncMongoClient` with `appname="integrai-api"`, `tz_aware=True` and the configured timeouts,
+exposes `.database`, `async ping()` (`await client.admin.command("ping")`), and `async close()`.
+`get_mongo_manager(request)` reads `request.app.state.mongo`, type-checks it and raises
+`RuntimeError` if lifespan did not run. Tests override this dependency with a stub.
+
+### 2.8 Health endpoints (`api/health.py`, `schemas/health.py`)
+
+| Route               | 200 body                                                        | Non-200 body                                                       |
+| ------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `GET /health/live`  | `{"status":"ok","service":"integrai-api","version":"0.1.0"}`     | — (405/404 via error envelope)                                     |
+| `GET /health/ready` | `{"status":"ready","checks":{"mongodb":"ok"}}`                   | `503 {"status":"not_ready","checks":{"mongodb":"unavailable"}}`    |
+
+Readiness catches `PyMongoError` and `TimeoutError`, logs `readiness_failed` at WARNING with
+`dependency=mongodb`, and returns the 503 payload. Response schemas set `extra="forbid"`.
+
+### 2.9 Python dependencies
+
+Runtime: `fastapi 0.168.1`, `starlette 1.10.0`, `pydantic 2.14.4`, `pydantic-settings 2.16.4`,
+`pymongo 4.20.3`, `uvicorn 0.58.0` (plus transitive `anyio`, `pydantic-core`, etc.). Dev group:
+`pytest 9.2.0`, `httpx2 2.18.1` (required by Starlette 1.10 `TestClient`), `ruff 0.17.7`,
+`mypy 2.5.0`. `uv.lock` pins the full graph.
+
+## 3. Frontend design
+
+### 3.1 Rendering and configuration
+
+- Next.js 16.5.2 App Router; `src/app/layout.tsx` defines metadata/viewport and imports
+  `globals.css`; `src/app/page.tsx` is the single `/` route, mostly server-rendered with one client
+  island. `src/app/icon.svg` provides the favicon.
+- Tailwind CSS v4 via `@tailwindcss/postcss`; design tokens (ink/mist/signal colours, display/serif
+  and mono font stacks) are declared in `@theme` in `globals.css`; component classes `.hero-grid`
+  and `.principles-grid` provide subtle background grids. Reduced-motion preferences are respected.
+- `next.config.ts`: `output: 'standalone'`, `poweredByHeader: false`, `reactStrictMode: true`,
+  `turbopack.root` pinned to the app directory, and security headers applied to all routes:
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: strict-origin-when-cross-origin`,
+  `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`,
+  `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`.
+- TypeScript strict options include `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`,
+  `noFallthroughCasesInSwitch`, `isolatedModules`, path alias `@/* -> src/*`.
+
+### 3.2 Environment handling (`src/lib/env.ts`)
+
+`normalizeApiBaseUrl(value)`:
+
+- empty/whitespace/undefined → `http://localhost:8000`;
+- otherwise must parse as an absolute URL with `http:` or `https:`;
+- rejects credentials, query string or hash;
+- strips trailing slash and returns the normalised URL; throws `Error` on invalid values.
+
+`getApiBaseUrl()` reads `process.env.NEXT_PUBLIC_API_BASE_URL` (inlined at build time for client
+code). In the Docker image it is passed as build arg to `next build`.
+
+### 3.3 Readiness client (`src/lib/health.ts`)
+
+- `parseReadinessPayload(value)`: runtime-narrows unknown JSON to `{status: 'ready'|'not_ready',
+  checks: {mongodb: 'ok'|'unavailable'}}`; returns `null` otherwise.
+- `fetchReadiness(baseUrl, {fetchImpl?, signal?})`:
+  - `GET {baseUrl}/health/ready` with `Accept: application/json`, `cache: 'no-store'`.
+  - Network failure (non-abort) → `{state:'unavailable', reason:'network', requestId:null}`.
+  - Reads `x-request-id` header; parses JSON defensively (invalid JSON → `null`).
+  - Invalid payload → `{state:'unavailable', reason:'unexpected_response', requestId}`.
+  - `response.ok && status==='ready' && mongodb==='ok'` → `{state:'ready', requestId}`.
+  - `status==='not_ready' || mongodb==='unavailable'` → `{state:'degraded', requestId}`.
+  - `AbortError` is re-thrown so callers can ignore cancelled requests.
+
+### 3.4 Components
+
+| Component        | Type   | Props / behaviour                                                                                 |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------------- |
+| `Brand`, `BrandMark` | server | Inline SVG mark and IntegrAI wordmark                                                          |
+| `SiteHeader`     | server | Sticky header, anchor navigation, persistent “Model integration pending” badge                    |
+| `SectionIntro`   | server | Eyebrow, heading (with `id` for `aria-labelledby`), description; `inverted` theme                 |
+| `CapabilityCard` | server | Numbered card with mandatory “Planned” badge, description and deliverable list                    |
+| `PlatformStatus` | client | Live readiness card: loading; operational; degraded; unavailable (network / unexpected response / configuration); retry button; request-ID prefix; AI model row hard-coded “Pending” |
+
+`PlatformStatus` state: `{phase:'loading'} | {phase:'settled', result: ReadinessResult}` plus an
+`attempt` counter incremented by retry, which re-runs the effect. The effect creates an
+`AbortController`, guards state updates with an `active` flag, and aborts on cleanup. Configuration
+errors caught from `getApiBaseUrl()` map to `reason: 'configuration'` without any network request.
+
+### 3.5 Page composition (`src/app/page.tsx`)
+
+Sections: skip link; header; hero with headline, description, CTAs, explicit notice that AI
+integration is pending and no inference runs, plus `PlatformStatus`; “Platform blueprint” with four
+planned capability cards and audience chips; “Design commitments” with four principles and the
+planned model path; “Foundation status” with three columns (Built in Phase 1 / In progress or
+planned / Not enabled in this build); footer reiterating “No AI inference enabled”. No fabricated
+statistics, customer logos, analytics or AI outputs appear anywhere.
+
+### 3.6 Web dependencies
+
+Runtime: `next 16.5.2`, `react 19.3.1`, `react-dom 19.3.1`. Dev: TypeScript `5.9.3`,
+`tailwindcss`/`@tailwindcss/postcss 4.3.5`, `postcss 8.5.35`, `eslint 9.39.5`,
+`eslint-config-next 16.5.2`, `prettier 3.10.3`, `vitest 4.1.12`, `vite 8.4.4`,
+`@vitejs/plugin-react 5.2.0`, `jsdom 27.4.0`, `@testing-library/react 16.3.3`,
+`@testing-library/jest-dom 6.9.1`, `@testing-library/dom 10.4.2`, `@types/node 20.19.43`,
+`@types/react 19.3.4`, `@types/react-dom 19.3.0`. Exact versions are pinned in `package.json`;
+`package-lock.json` locks the transitive tree.
+
+## 4. Infrastructure design
+
+### 4.1 Dockerfiles
+
+**API** (`apps/api/Dockerfile`): `python:3.13-slim`; installs `uv 0.9.15` from
+`ghcr.io/astral-sh/uv:0.9.15`; creates system user `integrai` (uid/gid 1001); copies
+`pyproject.toml`, `uv.lock`, `.python-version`; `uv sync --frozen --no-dev --no-install-project`;
+copies `src` with ownership; `uv sync --frozen --no-dev`; `USER integrai`; `EXPOSE 8000`;
+`CMD ["python", "-m", "integrai_api"]`.
+
+**Web** (`apps/web/Dockerfile`): three stages on `node:20.19.0-bookworm-slim`.
+`deps`: `npm ci --no-audit --no-fund` from lockfile. `builder`: accepts
+`NEXT_PUBLIC_API_BASE_URL` build arg (default `http://localhost:8000`), copies deps and sources, runs
+`npm run build`. `runner`: creates `nextjs` user (uid/gid 1001), copies `.next/standalone` and
+`.next/static`, sets `NODE_ENV=production`, `HOSTNAME=0.0.0.0`, `PORT=3000`, `USER nextjs`,
+`CMD ["node", "server.js"]`.
+
+Both `.dockerignore` files exclude local env files, caches, tests and build artefacts as
+appropriate.
+
+### 4.2 Docker Compose (`docker-compose.yml`)
+
+| Service | Image / build           | Environment (from `.env`, defaults in compose)                                        | Ports                         | Health check |
+| ------- | ----------------------- | ------------------------------------------------------------------------------------- | ----------------------------- | ------------ |
+| `mongo` | `mongo:8.0`             | root user/password, app user/password, database; mounts `mongo_data:/data/db` and `./infra/mongo/init.js:/docker-entrypoint-initdb.d/01-init.js:ro` | `127.0.0.1:${MONGO_PORT:-27017}:27017` | `mongosh` root ping, `db.adminCommand('ping').ok \| grep -q 1`; 10s interval, 5s timeout, 6 retries, 20s start period |
+| `api`   | build `./apps/api`      | `INTEGRAI_ENVIRONMENT`, `INTEGRAI_LOG_LEVEL`, `INTEGRAI_HOST=0.0.0.0`, `INTEGRAI_PORT=8000`, `INTEGRAI_MONGODB_URI` (app user, `mongo:27017`, `authSource=<db>`), `INTEGRAI_MONGODB_DATABASE`, `INTEGRAI_CORS_ORIGINS` | `127.0.0.1:${API_PORT:-8000}:8000` | Python `urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)`; 10s interval, 5s timeout, 6 retries, 15s start period |
+| `web`   | build `./apps/web`      | build arg `NEXT_PUBLIC_API_BASE_URL`                                                    | `127.0.0.1:${WEB_PORT:-3000}:3000` | Node `fetch('http://127.0.0.1:3000/')` non-OK fails; 15s interval, 5s timeout, 5 retries, 15s start period |
+
+Dependencies: `api` waits for `mongo` healthy; `web` waits for `api` healthy. All three services
+set `security_opt: [no-new-privileges:true]`. Named volume: `mongo_data`. Project name: `integrai`.
+
+### 4.3 MongoDB bootstrap (`infra/mongo/init.js`)
+
+Runs once when the data volume is first initialised. Reads `MONGO_APP_USERNAME`,
+`MONGO_APP_PASSWORD`, `MONGO_DATABASE` from the container environment; throws if any is missing;
+creates the application user in the application database with role
+`[{role: "readWrite", db: appDatabase}]` unless it already exists. The root user is used only for
+the container health check. Credential rotation after initialisation is manual (open operational
+item).
+
+### 4.4 Makefile
+
+Targets: `help`, `env`, `setup`/`setup-api`/`setup-web`, `up`, `down`, `logs`, `ps`,
+`compose-config`, `dev-api`, `dev-web`, `test`/`test-api`/`test-mongo`/`test-web`,
+`lint`/`lint-api`/`lint-web`, `typecheck`/`typecheck-api`/`typecheck-web`, `format`, `format-check`,
+`build`/`build-web`, `check`/`check-api`/`check-web`, `clean-tmp`. It exports project-local cache
+variables (`UV_CACHE_DIR`, `npm_config_cache`, `npm_config_logs_dir` under `.tmp/`) and disables
+telemetry/update notifications. `make up` creates `.env` from the example only if missing and
+never overwrites an existing `.env`.
+
+## 5. Test design
+
+Backend (`apps/api/tests`): autouse fixture strips ambient env and restores logging state; `app`
+and `client` fixtures build an isolated app with a stub URI and `TestClient(raise_server_exceptions=False)`.
+Unit suites cover settings validation and masking, JSON formatter fields/context/exceptions,
+request IDs and access-log privacy, and every error handler. Integration suites cover liveness,
+readiness success/failure via a dependency-overridden stub, CORS allow/deny behaviour, and a
+live MongoDB ping test gated on `INTEGRAI_TEST_MONGODB_URI` (marked `integration`). Frontend
+(`apps/web/tests`): Vitest + jsdom, setup registers jest-dom, cleanup and mock restoration; tests
+cover URL normalisation, readiness parsing/fetching, all `PlatformStatus` states including retry,
+and page content/status integration.
+
+## 6. CI design (`.github/workflows/ci.yml`)
+
+Workflow `CI` on pushes to `main` and pull requests, `permissions: contents: read`, concurrency
+cancel-in-progress. Jobs:
+
+1. **backend** — Ubuntu runner, `mongo:8.0` service container with root credentials and health
+   check; installs uv 0.9.15 and Python 3.13; in `apps/api` runs `uv sync --frozen`,
+   `ruff format --check .`, `ruff check .`, `mypy src tests`, and `pytest` with
+   `INTEGRAI_TEST_MONGODB_URI` pointing at the CI service container (CI uses the ephemeral root
+   user; no production credentials). The test DB is `integrai_test`.
+2. **frontend** — Node 20.19.0 with npm cache; in `apps/web` runs `npm ci --no-audit --no-fund`,
+   `format:check`, `lint`, `typecheck`, `test`, `build` with
+   `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`.
+3. **compose** — validates `docker compose config --quiet`.
+
+The workflow was authored and syntax-checked locally but has not been executed on GitHub because
+no remote is configured in this milestone.
+
+## 7. Extension guide (planned work)
+
+- **New API endpoint:** add a router module under `api/`, Pydantic request/response models under
+  `schemas/`, business logic under a new `services/` package, data access under `db/` or
+  `repositories/`. Register the router in `create_app` and add tests. Tenant-owned endpoints must
+  depend on the planned principal/auth dependencies and tenant-scoped repositories before merge.
+- **New Pydantic setting:** add field with constraints and expose it through Compose and both
+  `.env.example` files; add validation tests.
+- **New frontend section/component:** add a server component under `components/`, keep
+  interactivity isolated in small client components, add RTL tests for behaviour and copy that
+  states implemented vs planned status.
+- **Model gateway (future):** define a protocol and typed request/result models in a new module,
+  implement an unavailable default adapter and an Adaption Labs adapter that requires explicit
+  verified configuration. Register through configuration only; never fall back to another provider.

@@ -1,0 +1,86 @@
+name: integrai
+
+services:
+  mongo:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-integrai_root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-change-me-local-root-password}
+      MONGO_APP_USERNAME: ${MONGO_APP_USERNAME:-integrai_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:-change-me-local-app-password}
+      MONGO_DATABASE: ${MONGO_DATABASE:-integrai}
+    volumes:
+      - mongo_data:/data/db
+      - ./infra/mongo/init.js:/docker-entrypoint-initdb.d/01-init.js:ro
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet
+          --username "$$MONGO_INITDB_ROOT_USERNAME"
+          --password "$$MONGO_INITDB_ROOT_PASSWORD"
+          --authenticationDatabase admin
+          --eval "db.adminCommand('ping').ok" | grep -q 1
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    build:
+      context: ./apps/api
+    environment:
+      INTEGRAI_ENVIRONMENT: ${INTEGRAI_ENVIRONMENT:-local}
+      INTEGRAI_LOG_LEVEL: ${INTEGRAI_LOG_LEVEL:-INFO}
+      INTEGRAI_HOST: 0.0.0.0
+      INTEGRAI_PORT: 8000
+      INTEGRAI_MONGODB_URI: mongodb://${MONGO_APP_USERNAME:-integrai_app}:${MONGO_APP_PASSWORD:-change-me-local-app-password}@mongo:27017/${MONGO_DATABASE:-integrai}?authSource=${MONGO_DATABASE:-integrai}
+      INTEGRAI_MONGODB_DATABASE: ${MONGO_DATABASE:-integrai}
+      INTEGRAI_CORS_ORIGINS: ${INTEGRAI_CORS_ORIGINS:-http://localhost:3000}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1));"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mongo_data:

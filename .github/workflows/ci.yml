@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: integrai_ci_root
+          MONGO_INITDB_ROOT_PASSWORD: integrai_ci_root_password
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --username integrai_ci_root --password integrai_ci_root_password --authenticationDatabase admin --eval \"db.adminCommand('ping').ok\""
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.9.15"
+          python-version: "3.13"
+          enable-cache: false
+
+      - name: Install backend dependencies
+        working-directory: apps/api
+        run: uv sync --frozen
+
+      - name: Check formatting (Ruff)
+        working-directory: apps/api
+        run: uv run ruff format --check .
+
+      - name: Lint (Ruff)
+        working-directory: apps/api
+        run: uv run ruff check .
+
+      - name: Type check (Mypy)
+        working-directory: apps/api
+        run: uv run mypy src tests
+
+      - name: Run tests (Pytest, including live MongoDB integration test)
+        working-directory: apps/api
+        env:
+          # Ephemeral CI-only service-container credentials; not used anywhere else.
+          INTEGRAI_TEST_MONGODB_URI: mongodb://integrai_ci_root:integrai_ci_root_password@localhost:27017/integrai_test?authSource=admin
+          INTEGRAI_TEST_MONGODB_DATABASE: integrai_test
+        run: uv run pytest
+
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20.19.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.0"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Check formatting (Prettier)
+        working-directory: apps/web
+        run: npm run format:check
+
+      - name: Lint (ESLint)
+        working-directory: apps/web
+        run: npm run lint
+
+      - name: Type check (TypeScript)
+        working-directory: apps/web
+        run: npm run typecheck
+
+      - name: Run component tests (Vitest)
+        working-directory: apps/web
+        run: npm test
+
+      - name: Production build (Next.js)
+        working-directory: apps/web
+        run: npm run build
+
+  compose:
+    name: Compose configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
