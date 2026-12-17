@@ -7,8 +7,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from integrai_api.api.dependencies import get_incident_repository
 from integrai_api.app import create_app
 from integrai_api.core.config import Settings
+from tests.fakes import InMemoryIncidentRepository
 
 TEST_MONGODB_URI = "mongodb://integrai_app:local-test-password@localhost:27017/integrai_test?authSource=integrai_test"
 
@@ -45,8 +47,15 @@ def test_settings() -> Settings:
 
 
 @pytest.fixture
-def app(test_settings: Settings) -> FastAPI:
-    return create_app(test_settings)
+def fake_incident_repository() -> InMemoryIncidentRepository:
+    return InMemoryIncidentRepository()
+
+
+@pytest.fixture
+def app(test_settings: Settings, fake_incident_repository: InMemoryIncidentRepository) -> FastAPI:
+    application = create_app(test_settings)
+    application.dependency_overrides[get_incident_repository] = lambda: fake_incident_repository
+    return application
 
 
 @pytest.fixture

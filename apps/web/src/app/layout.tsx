@@ -6,7 +6,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'IntegrAI — Enterprise incident intelligence',
   description:
-    'IntegrAI is an enterprise technical incident intelligence platform in development. The engineering foundation is available; AI model integration is pending.',
+    'IntegrAI is an enterprise technical incident intelligence platform in development. The incident workspace is available; AI model integration is pending.',
   applicationName: 'IntegrAI',
 };
 

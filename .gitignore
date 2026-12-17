@@ -39,3 +39,7 @@ build/
 *.log
 .tmp/
 tmp/
+
+# ML datasets and generated reports (raw data, processed data, splits and reports stay local)
+data/**
+reports/**

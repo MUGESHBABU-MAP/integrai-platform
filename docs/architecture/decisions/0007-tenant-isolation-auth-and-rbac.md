@@ -3,6 +3,9 @@
 - **Status:** Accepted (design only; not implemented)
 - **Date:** 2026-12-17
 - **Deciders:** Founding engineering team
+- **Amendment:** [ADR-0009](0009-incident-workspace-local-tenant-and-model-boundary.md) records a
+  temporary, local-development-only server-owned workspace tenant for the incident workflow. The
+  ADR-0007 gating requirement remains in force for any customer or multi-tenant deployment.
 
 ## Context
 

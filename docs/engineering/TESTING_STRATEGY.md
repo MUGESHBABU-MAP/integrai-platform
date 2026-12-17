@@ -1,15 +1,18 @@
 # Testing Strategy — IntegrAI
 
-- **Status:** describes the automated tests and quality gates implemented in Phase 1.
+- **Status:** describes the automated tests and quality gates implemented in the foundation,
+  incident-workspace milestone and ML dataset pipeline.
 - **Last updated:** 2026-12-17.
 
 ## 1. Goals
 
-- Protect the foundation contracts: validated settings, safe error envelope, request correlation,
-  log privacy, health semantics, and the frontend’s readiness handling and honest status states.
+- Protect the foundation and incident-workspace contracts: validated settings, safe error envelope,
+  request correlation, log privacy, health semantics, tenant-scoped incident behaviour, honest
+  triage states with no fabricated model output, incident form/parser/display states, and ML
+  dataset integrity, schema validation, splitting and leakage checks.
 - Keep the default test suites fast, deterministic and network-free.
-- Prove real dependency connectivity (MongoDB) in a gated integration test and in Compose/CI, not
-  by mocking everything.
+- Prove real dependency connectivity and tenant isolation (MongoDB) in gated integration tests and
+  in Compose/CI, not by mocking everything.
 - Never spend Adaption Labs credits or call external LLMs/paid services in tests.
 
 ## 2. Test layers
@@ -17,13 +20,14 @@
 | Layer | Tooling | Location | Network |
 | ----- | ------- | -------- | ------- |
 | Backend unit | Pytest | `apps/api/tests/unit/` | None |
-| Backend HTTP/integration (stubbed dependency) | Pytest + Starlette `TestClient` | `apps/api/tests/integration/test_health.py` | None |
-| Backend live MongoDB | Pytest + `AsyncMongoClient` | `apps/api/tests/integration/test_mongo.py` | Compose/CI MongoDB, gated by `INTEGRAI_TEST_MONGODB_URI` |
-| Frontend unit | Vitest (jsdom) | `apps/web/tests/env.test.ts`, `health.test.ts` | None (fetch stubbed) |
-| Frontend component/integration | Vitest + React Testing Library | `apps/web/tests/platform-status.test.tsx`, `page.test.tsx` | None (fetch stubbed) |
-| Build/type/static gates | `tsc --noEmit`, ESLint, Prettier, Ruff, Mypy, `next build` | both apps | None |
+| Backend HTTP/integration (stubbed dependencies) | Pytest + Starlette `TestClient` | `apps/api/tests/integration/test_health.py`, `test_incidents.py` | None |
+| Backend live MongoDB | Pytest + `AsyncMongoClient` | `apps/api/tests/integration/test_mongo.py`, `test_incidents_mongo.py` | Compose/CI MongoDB, gated by `INTEGRAI_TEST_MONGODB_URI` |
+| ML unit | Pytest | `ml/tests/` | None (pure pipeline functions and synthetic fixtures) |
+| Frontend unit | Vitest (jsdom) | `apps/web/tests/env.test.ts`, `health.test.ts`, `incidents-lib.test.ts` | None (fetch stubbed) |
+| Frontend component/integration | Vitest + React Testing Library | `apps/web/tests/platform-status.test.tsx`, `page.test.tsx`, `triage-panel.test.tsx`, `incident-workspace.test.tsx`, `incident-detail.test.tsx` | None (fetch stubbed) |
+| Build/type/static gates | `tsc --noEmit`, ESLint, Prettier, Ruff, Mypy (apps/api and ml), `next build` | both apps and ML | None |
 | Compose validation | `docker compose config --quiet` | root | None |
-| End-to-end browser / load / security scans | — | not implemented in Phase 1 | — |
+| End-to-end browser / load / security scans | — | not implemented | — |
 
 ## 3. Backend tests
 
@@ -34,9 +38,11 @@
   state so logging configuration does not leak between tests.
 - `test_settings`: `Settings(_env_file=None, environment="test", mongodb_uri=SecretStr(...),
   cors_origins=["http://testserver"])`.
-- `app`: `create_app(test_settings)`; `client`: `TestClient(app, raise_server_exceptions=False)` in
-  a context manager so lifespan runs. No real MongoDB connection is opened because ping is lazy and
-  readiness tests override `get_mongo_manager` with a stub.
+- `app`: `create_app(test_settings)` with `get_incident_repository` overridden by an in-memory
+  `InMemoryIncidentRepository`; `client`: `TestClient(app, raise_server_exceptions=False)` in a
+  context manager so lifespan runs. No real MongoDB connection is opened because ping is lazy,
+  readiness tests override `get_mongo_manager` with a stub and incident tests use the fake
+  repository. `tests/fakes.py` also provides `FailingIncidentRepository` for storage-outage tests.
 
 **Coverage map**
 
@@ -46,8 +52,13 @@
 | `unit/test_logging.py` | JSON fields and timestamp format, request ID inheritance from context, exception formatting |
 | `unit/test_middleware.py` | Unique request IDs per response; access log is one JSON record with request ID/method/path/status/duration, and query-string tokens or Authorization headers never appear |
 | `unit/test_errors.py` | `AppError` envelope with details; 404 and 405 envelopes and `Allow` header; framework HTTP detail not exposed; 422 validation details contain location/type but not raw input; unexpected exception returns generic 500 without internal message and logs server-side |
+| `unit/test_incident_schemas.py` | Incident trimming/severity normalisation, blank optional handling, field limits, forbidden client-owned fields, triage state/result consistency |
+| `unit/test_model_provider.py` | `UnavailableModelProvider` reports unavailable honestly and raises instead of fabricating triage |
+| `unit/test_incidents_service.py` | Default unavailable triage state persisted, available-provider result stored, provider-unavailable/failure handling without losing the incident, safe 503 storage errors, 404 not found, local tenant setting validation |
 | `integration/test_health.py` | Liveness contract; readiness 200 with stub reachable; readiness 503 when stub raises `PyMongoError`; CORS allows configured origin and exposes `X-Request-ID`; unconfigured origin receives no allow-origin header |
+| `integration/test_incidents.py` | Incident create/list/detail over HTTP, honest unavailable triage state, client-owned field rejection with no raw input echoed, tenant isolation across settings overrides, completed/failed triage with stub providers, safe 503 storage outage, model status default/injected, CORS POST preflight |
 | `integration/test_mongo.py` | Real `MongoManager` connects, authenticates and pings a live MongoDB, then closes; asserts database handle name; skipped when `INTEGRAI_TEST_MONGODB_URI` is unset |
+| `integration/test_incidents_mongo.py` | Real incident repository round-trip and tenant isolation in live MongoDB, plus tenant-leading index creation; skipped when `INTEGRAI_TEST_MONGODB_URI` is unset |
 
 The live test reads `INTEGRAI_TEST_MONGODB_URI` and `INTEGRAI_TEST_MONGODB_DATABASE`; the autouse
 fixture deliberately preserves variables with the `INTEGRAI_TEST_` prefix.
@@ -65,9 +76,20 @@ objects with optional status and `x-request-id`.
 | `health.test.ts` | Valid readiness parsing, rejection of malformed payloads, ready result with request ID, degraded 503 parsing, network failure, malformed/non-JSON response, AbortError propagation |
 | `platform-status.test.tsx` | Loading state (with model always “Pending”); operational state shows API Connected/MongoDB Ready/request ID prefix and still no AI claim; degraded state; unexpected response state; invalid configuration without network call; failure then retry recovers (fetch called twice) |
 | `page.test.tsx` | Hero heading, explicit pending-AI notice, pending badges, built/not-enabled columns, footer disclaimer, skip link, and live status integration |
+| `incidents-lib.test.ts` | Incident/triage runtime parsers and consistency rejection, list payload parsing, form validation/trimmed payload, timestamp formatting, list/detail/create API helpers, network/validation/404/503/500/unexpected-response mapping, abort propagation |
+| `triage-panel.test.tsx` | Completed structured triage sections (root causes with evidence/confidence, diagnostic steps, recommended actions, missing information, uncertainty notes), unavailable/failed explanations with no fabricated sections, empty-list states |
+| `incident-workspace.test.tsx` | List loading/empty/rendered rows, load failure + request trace + retry, invalid API configuration, client validation, trimmed submit + list update + form reset, backend 422 field errors preserving values, 503 storage error, submit configuration error |
+| `incident-detail.test.tsx` | Loading, full detail with completed triage, unavailable/failed triage, not-found without retry, load failure + retry recovery, unexpected payload, invalid configuration |
 
 Tests assert user-visible roles, text and request calls; they do not snapshot CSS. Visual review is
 manual in a browser.
+
+### 4.1 ML tests (`ml/tests/`)
+
+Pure unit tests cover JSONL parsing, fence removal/normalisation, malformed/unrelated record
+handling, schema validation, duplicate detection, taxonomy mapping, split leakage checks and split
+reproducibility using synthetic fixtures. They never call Adaption Labs or any external service
+and operate on temporary directories rather than modifying repository data.
 
 ## 5. How to run
 
@@ -75,7 +97,7 @@ manual in a browser.
 # From repository root (project-local caches configured by Makefile)
 make check-api      # ruff format --check, ruff check, mypy src tests, pytest
 make check-web      # prettier --check, eslint, tsc --noEmit, vitest, next build
-make test-mongo     # live MongoDB test; requires INTEGRAI_TEST_MONGODB_URI
+make test-mongo     # live MongoDB tests; requires INTEGRAI_TEST_MONGODB_URI
 make check          # check-api + check-web + docker compose config --quiet
 
 # Direct commands
@@ -84,6 +106,10 @@ cd apps/api && uv run pytest -m "not integration"        # unit + stubbed HTTP t
 cd apps/api && INTEGRAI_TEST_MONGODB_URI='mongodb://integrai_app:<password>@localhost:27017/integrai?authSource=integrai' INTEGRAI_TEST_MONGODB_DATABASE=integrai uv run pytest
 cd apps/web && npm test
 cd apps/web && npm run test:watch
+
+# ML project
+cd ml && uv run pytest
+cd ml && uv run ruff format --check . && uv run ruff check . && uv run mypy src tests
 ```
 
 If Compose maps MongoDB to a non-default host port, adjust the URI port accordingly.
@@ -112,22 +138,30 @@ committed and locally syntax-checked; it has not yet run on GitHub (no remote co
 
 ## 8. Current results and gaps
 
-Latest local execution results are reported with the Phase 1 delivery (see root README and the final
-engineering report). At the time of writing: Ruff format/lint, Mypy (strict), and 33 backend tests
-(32 unit/HTTP + 1 live MongoDB against the Compose stack) passed; Prettier, ESLint, TypeScript,
-26 frontend tests across 4 files, and the Next.js production build passed; Compose config validated
-and all three containers were healthy.
+Latest local verification for the incident-workspace milestone is reported in the delivery summary.
+At the time of writing:
+
+- **Backend:** Ruff format/lint, Mypy (strict), 70 non-integration tests and 2 live MongoDB
+  integration tests against the Compose stack passed.
+- **Frontend:** Prettier, ESLint, TypeScript (`tsc --noEmit`), 77 tests across 8 files and the
+  Next.js production build passed; `/`, `/incidents` and `/incidents/[id]` compile.
+- **ML:** Ruff format/lint, Mypy (strict), 44 tests and `uv.lock` checks passed; two pipeline reruns
+  were byte-identical and the raw SHA-256 was unchanged.
+- **Compose:** `docker compose config --quiet` passed and all three containers were healthy.
 
 Gaps and planned improvements:
 
 - No end-to-end browser tests (Playwright/Cypress), no accessibility automation (e.g. axe) and no
-  visual regression tests. Web/API integration was verified with HTTP smoke checks and component
+  visual regression tests. Web/API integration is verified with HTTP smoke checks and component
   tests that stub fetch.
-- No coverage measurement or thresholds; coverage tooling is a candidate for the next phase once
-  business logic exists.
-- No contract/schema-generation tests between frontend parsers and backend Pydantic models; the
-  shapes are small and covered independently. Revisit when incident endpoints arrive.
+- No coverage measurement or thresholds.
+- No generated contract tests between frontend runtime parsers and backend Pydantic models; the
+  shapes are covered independently and must be kept aligned manually.
 - No performance, soak, fuzz or security scanning tests.
 - No model evaluation tests yet; the harness will be built with recorded fixtures so CI never calls
   a live model or spends credits (see [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md)).
-- Once tenant endpoints exist, mandatory isolation tests must prove cross-tenant reads/writes fail.
+- Tenant-isolation tests currently cover the temporary server-owned local workspace identity (HTTP
+  override and live MongoDB repository tests). Customer OIDC/RBAC object-level isolation tests are
+  mandatory before customer deployment (ADR-0007).
+- ML tests cover the pipeline logic with synthetic fixtures; human review of flagged records,
+  taxonomy approval and model evaluation remain future work.

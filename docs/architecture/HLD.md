@@ -1,17 +1,27 @@
 # High-Level Design — IntegrAI
 
-- **Status:** Phase 1 foundation implemented. Planned components are labelled as such.
+- **Status:** Phase 1 foundation implemented; incident-workspace milestone added. Planned
+  components are labelled as such.
 - **Last updated:** 2026-12-17.
 - **Related documents:** [PRD.md](../product/PRD.md), [LLD.md](LLD.md),
   [ADRs](decisions/README.md), [THREAT_MODEL.md](../security/THREAT_MODEL.md),
-  [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md).
+  [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md), [ML dataset docs](../ml/README.md).
+
+> **Milestone update (2026-12-17):** An incident workspace is now implemented for the local
+> single-workspace setup: `/incidents` and `/incidents/[id]` in the web app, `/api/v1/incidents`
+> and `/api/v1/model/status` in the API, tenant-scoped MongoDB persistence (`incidents` collection
+> with tenant-leading indexes), and an unavailable-by-default `ModelProvider` boundary. The local
+> workspace identity is server-owned and is **not** OIDC/RBAC authentication; customer endpoints
+> remain gated by ADR-0007. The sections below retain the Phase 1 foundation description and note
+> the incident additions where relevant; see [ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md).
 
 ## 1. Purpose and scope
 
-This document describes the architecture of the Phase 1 IntegrAI foundation and the target
-architecture it is designed to grow into. Phase 1 is a two-application monorepo with a single
-datastore and a local container topology. It deliberately contains no incident workflows, no
-tenant data endpoints and no AI inference.
+This document describes the architecture of the IntegrAI foundation and the target architecture it
+is designed to grow into. The repository is a two-application monorepo with a single datastore and a
+local container topology. It includes the first incident workflow (submission, storage, listing,
+detail and structured triage display) and still has **no AI inference** and no customer
+authentication.
 
 ## 2. Architectural principles
 
@@ -23,10 +33,12 @@ tenant data endpoints and no AI inference.
   are validated at startup and fail fast.
 - **Safe by default:** safe error envelopes, restricted CORS, localhost-only local bindings,
   non-root containers, least-privilege database user, docs disabled in production.
-- **Tenant isolation by design, enforced later:** the tenancy model is documented now; no tenant
-  data endpoints exist until OIDC and tenant-scoped RBAC are implemented.
-- **Explicit model boundary:** one internal interface for future model calls, disabled by default,
-  with no generic LLM fallback or synthetic output.
+- **Tenant isolation by design, enforced later:** tenant-owned incident records always carry
+  `tenant_id`, repositories always filter by tenant and indexes lead with `tenant_id`. The current
+  incident workspace uses a temporary server-owned local identity; OIDC and tenant-scoped RBAC
+  remain mandatory before any customer or multi-tenant deployment.
+- **Explicit model boundary:** one internal `ModelProvider` interface with an unavailable default,
+  no generic LLM fallback and no synthetic output.
 - **Operability from day one:** structured JSON logs, request correlation, liveness/readiness
   separation and deterministic health contracts.
 - **Minimal, independently deployable applications:** two apps, no speculative shared packages or
@@ -78,33 +90,42 @@ cross-origin `GET` request. The API is the only component that talks to MongoDB.
 
 | Component             | Responsibility                                                                                  |
 | --------------------- | ----------------------------------------------------------------------------------------------- |
-| App Router entry      | `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/globals.css` — page shell, metadata, styles  |
-| Presentational UI     | `brand`, `site-header`, `section-intro`, `capability-card` — server components                  |
+| App Router entry      | `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/incidents/page.tsx`, `src/app/incidents/[id]/page.tsx`, `src/app/globals.css` — page shell, metadata, styles |
+| Presentational UI     | `brand`, `site-header`, `site-footer`, `section-intro`, `capability-card`, `incident-labels`, `triage-panel` — server components |
 | Live status component | `platform-status` (client component) — calls readiness, renders loading/operational/degraded/unavailable/config-error states, retry action, model row always “Pending” |
-| Library modules       | `lib/env.ts` — validates API base URL; `lib/health.ts` — fetches and validates readiness payloads |
+| Incident components   | `incident-workspace` (submit form, list, validation/loading/empty/error states) and `incident-detail` (detail, not-found/loading/error, triage panel) — client components |
+| Library modules       | `lib/env.ts` — validates API base URL; `lib/health.ts` — readiness helpers; `lib/incidents.ts` — incident parsers, validation and API helpers |
 | Edge/security config  | `next.config.ts` — `output: 'standalone'`, `poweredByHeader: false`, security headers            |
 
 ### 4.2 API application (`apps/api`)
 
 | Module                    | Responsibility                                                                                   |
 | ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `app.py`                  | Application factory `create_app`; lifespan owns MongoDB manager; CORS + request context middleware; exception handlers; health router |
+| `app.py`                  | Application factory `create_app`; lifespan owns MongoDB manager and incident repository; default `UnavailableModelProvider`; CORS + request context middleware; exception handlers; health, incident and model routers |
 | `__main__.py` / `main.py` | Runtime entry points (`python -m integrai_api`, `uvicorn integrai_api.main:app`)                 |
 | `core/config.py`          | Pydantic Settings (`INTEGRAI_*`), validation, secret masking, cached accessor                    |
 | `core/request_context.py` | Context variable holding the current request ID                                                  |
 | `core/middleware.py`      | ASGI middleware: UUID request ID, response header, access log with duration/path/status          |
 | `core/logging.py`         | Standard-library JSON formatter, root logger configuration, quiet third-party loggers            |
-| `core/errors.py`          | `AppError`, `ErrorCode`, handlers for app/validation/HTTP/unhandled exceptions, error envelope   |
+| `core/errors.py`          | `AppError`, `ErrorCode` (including `storage_unavailable`), handlers, error envelope              |
 | `db/mongo.py`             | `MongoManager`: async client lifecycle, database accessor, `ping()`, `close()`                   |
-| `api/dependencies.py`     | FastAPI dependency returning the lifespan-created `MongoManager`                                 |
+| `api/dependencies.py`     | FastAPI dependencies for MongoDB manager, settings, incident repository/service, model provider  |
 | `api/health.py`           | `GET /health/live`, `GET /health/ready`                                                          |
-| `schemas/health.py`       | Pydantic response contracts with `extra="forbid"`                                                |
+| `api/incidents.py`        | `POST /api/v1/incidents`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{id}`                 |
+| `api/model.py`            | `GET /api/v1/model/status`                                                                       |
+| `providers/model.py`      | `ModelProvider` protocol, typed `TriageRequest`, `UnavailableModelProvider`                      |
+| `repositories/incidents.py` | Tenant-scoped `IncidentRepository` protocol and `MongoIncidentRepository` with tenant-leading indexes |
+| `services/incidents.py`   | Incident orchestration: triage state handling, persistence, safe storage errors                   |
+| `schemas/incident.py`     | Incident request/response, triage and persistence contracts with consistency validation          |
+| `schemas/health.py`, `schemas/model.py` | Pydantic response contracts with `extra="forbid"`                                    |
 
 ### 4.3 Data store
 
 MongoDB 8.0 with a named persistent volume and a bootstrap script. The application authenticates as
-`integrai_app` (role `readWrite` on the `integrai` database only). No collections or indexes exist
-yet because no business data model is in scope. Database names follow `^[A-Za-z0-9_-]{1,63}$`.
+`integrai_app` (role `readWrite` on the `integrai` database only). The incident workspace uses an
+`incidents` collection keyed by UUID string `_id`, with `tenant_id` on every document and the
+compound indexes `tenant_created_at` (`tenant_id`, `created_at` descending) and `tenant_incident_id`
+(`tenant_id`, `_id`). Database names follow `^[A-Za-z0-9_-]{1,63}$`.
 
 ### 4.4 Target components (planned, not implemented)
 
@@ -198,9 +219,12 @@ No cloud deployment exists in Phase 1. The intended production shape:
 ### 7.1 Implemented controls
 
 Configuration validation, secret masking, safe error envelope, request correlation, JSON access
-logs without sensitive fields, restricted CORS, localhost-only ports, non-root API/web containers,
-`no-new-privileges`, least-privilege MongoDB app user, production-disabled API docs, web security
-headers, no tenant data surface, lockfiles, no committed secrets. Details and residual
+logs without sensitive fields, restricted CORS (`GET`/`POST` for configured origins), localhost-only
+ports, non-root API/web containers, `no-new-privileges`, least-privilege MongoDB app user,
+production-disabled API docs, web security headers, tenant-scoped incident repositories with a
+server-owned local workspace identity, schema validation that rejects client-owned fields,
+unavailable-by-default model provider, lockfiles, no committed secrets. The local incident
+workspace is a pre-authentication exception for localhost development only. Details and residual
 risks are in [THREAT_MODEL.md](../security/THREAT_MODEL.md).
 
 ### 7.2 Planned identity and access architecture (NOT implemented)
@@ -220,27 +244,32 @@ risks are in [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   request bodies for ownership decisions.
 - **Audit:** security-relevant events (auth failures, role changes, data access to sensitive
   incident records) emitted as structured audit logs separate from access logs.
-- **Gating rule:** no tenant-owned business data endpoints are exposed until this architecture is
-  implemented and verified.
+- **Gating rule:** customer or multi-tenant deployment of tenant-owned business data endpoints
+  requires this architecture to be implemented and verified. The localhost-only incident workspace
+  is a temporary exception recorded in ADR-0009.
 
-## 8. Model integration architecture (planned)
+## 8. Model integration architecture (boundary implemented; provider unavailable)
 
-The future AI path is deliberately isolated:
+The first implementation of the model boundary exists in the backend:
 
 ```text
-Incident core / report service
-        │  typed request (evidence bundle, task, constraints)
+Incident service
+        │  TriageRequest (title, description, category, severity, service, environment)
         ▼
-ModelGateway interface  ──►  AdaptationLabsAdapter (only when configured & verified)
-        │                           │
-        │                           ▼
-        │                    Verified Adaption Labs endpoint
+ModelProvider protocol  ──►  UnavailableModelProvider (default, wired today)
+        │                    Future verified Adaption Labs adapter (not implemented)
         ▼
-Typed result: findings with evidence references, confidence, missing-evidence list,
-              abstention/unavailable status, model/version metadata
+Typed TriageResult: probable_root_causes (cause/evidence/confidence), diagnostic_steps,
+                    recommended_actions, missing_information, uncertainty_notes
+                    or explicit unavailable / failed triage state with no result
 ```
 
-Rules for the boundary (see [ADR-0006](decisions/0006-model-integration-boundary.md) and
+Incident records persist an explicit `triage` state (`unavailable`, `failed` or, only from an
+available provider, `completed`). `GET /api/v1/model/status` reports the provider's availability.
+The future AI path remains deliberately isolated:
+
+Rules for the boundary (see [ADR-0006](decisions/0006-model-integration-boundary.md),
+[ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md) and
 [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md)):
 
 - Disabled by default; if no verified endpoint is configured, model-backed features report

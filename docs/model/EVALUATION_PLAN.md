@@ -1,22 +1,31 @@
 # Model Evaluation Plan and Integration Requirements
 
-- **Status:** Planning document for a model that does not yet exist in this repository.
+- **Status:** Planning document for a model that does not yet exist in this repository. Dataset
+  engineering is complete for 991 validated triage examples; no model or evaluation harness exists.
 - **Last updated:** 2026-12-17.
 - **Related:** [ADR-0006](../architecture/decisions/0006-model-integration-boundary.md),
+  [ADR-0009](../architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md),
+  [dataset engineering report](../ml/DATASET_ENGINEERING_REPORT.md),
   [PRD.md](../product/PRD.md), [HLD.md](../architecture/HLD.md),
   [THREAT_MODEL.md](../security/THREAT_MODEL.md).
 
 ## 1. Current reality (read this first)
 
 - IntegrAI is independently developing a specialised model through **Adaption Labs**.
-- **Dataset generation is in progress.**
+- **Dataset engineering is complete** for the local raw dataset: 1,000 source records routed into
+  991 validated triage examples, 5 quarantined malformed records, 4 unrelated policy records and 0
+  validation failures, split deterministically (seed 42) into 694 train / 150 validation / 147 test
+  with zero leakage findings. See [DATASET_ENGINEERING_REPORT.md](../ml/DATASET_ENGINEERING_REPORT.md).
 - **No trained model is available. No verified inference endpoint exists.**
 - **No evaluation results, metrics, benchmarks or capabilities are claimed anywhere in this
   repository.** Any numbers added later must come from executed runs with a traceable dataset and
-  harness version.
-- No AI inference code, training code, evaluation harness or external LLM integration exists in
-  Phase 1. No Adaption Labs credits may be consumed by development, tests or CI. No paid AI APIs may
-  be used.
+  harness version. Dataset statistics are not model metrics.
+- The incident workspace is available (submission, MongoDB storage, listing, detail and structured
+  triage display). The backend has one model-provider boundary whose default
+  `UnavailableModelProvider` reports unavailable and never fabricates output; stored incidents
+  record explicit `unavailable`, `failed` or (only with a real provider) `completed` triage states.
+- No AI inference, training, evaluation harness or external LLM integration exists. No Adaption
+  Labs credits may be consumed by development, tests or CI. No paid AI APIs may be used.
 
 ## 2. Evaluation objectives
 
@@ -34,15 +43,30 @@ For a given incident evidence bundle, evaluate whether the model can reliably an
 
 ## 3. Evaluation data
 
-Dataset construction is owned by the model/data workstream. The evaluation plan requires:
+Dataset engineering is owned by the model/data workstream and has produced the processing and
+splitting pipeline in `ml/` (documented in [docs/ml](../ml/README.md)). The current dataset status
+and remaining evaluation-data requirements are:
 
+- **Current dataset** — 991 validated triage examples from 1,000 source records (5 malformed
+  quarantined, 4 unrelated policy records separated, 0 validation failures). Splits use seed 42:
+  694 train (70.03%), 150 validation (15.14%), 147 test (14.83%), with zero prompt-cluster,
+  duplicate or near-duplicate leakage findings across splits. Raw/processed/split hashes and
+  per-record provenance are recorded in local manifests. No model training has used these splits.
+- **Known dataset limitations** — severity is heavily imbalanced (HIGH 609 / 61.45%, LOW 14 /
+  1.41%, UNKNOWN 2 / 0.20%), raw categories are highly fragmented (852 distinct labels across 991
+  records, 790 singletons), the proposed 14-domain taxonomy is not human-approved (609 composite
+  records flagged), and 8 records are flagged or quarantined for manual review. 3 validated
+  records carry review flags, all in train.
 - **Golden evaluation set** — expert-labelled incidents covering each capability, multiple incident
   families (infrastructure, application, integration/SAP-like flows, configuration, dependency
   failures), severities and evidence-completeness levels. Each item includes the evidence bundle,
   expected labels/hypotheses, acceptable alternative answers, evidence citations and known gaps.
-- **Split hygiene** — training, development and test/evaluation splits kept separate with
+  The existing held-out test split is the starting point, but expert review and additional
+  insufficient-evidence/adversarial/safety slices are still required.
+- **Split hygiene** — training, validation and test/evaluation splits kept separate with
   de-duplication and leakage checks (same incident, near-duplicate logs, shared customer traces).
-  The held-out evaluation set is never used for training or prompt/rule tuning.
+  The held-out evaluation set is never used for training or prompt/rule tuning. Re-run leakage
+  checks if the dataset changes.
 - **Synthetic/constructed scenarios** clearly labelled as synthetic and reported separately from
   real-world-derived data.
 - **Insufficient-evidence subset** where the correct behaviour is to abstain, name missing evidence
@@ -144,8 +168,16 @@ Until these are agreed and met, model-backed features remain unavailable.
 
 ## 8. Model integration requirements (contract for the future boundary)
 
-When a verified Adaption Labs endpoint exists, the backend will expose one internal interface
-(`ModelGateway`). Required properties:
+The backend already exposes one internal boundary: `ModelProvider` with `TriageRequest`,
+`TriageResult`, `ModelProviderInfo` and the default `UnavailableModelProvider`
+(see [ADR-0009](../architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md)).
+Its current `TriageResult` covers `probable_root_causes` (cause, evidence, confidence),
+`diagnostic_steps`, `recommended_actions`, `missing_information` and `uncertainty_notes`; the
+dataset `IncidentTriage` schema additionally has `incident_category`, `severity`, `summary` and
+`escalation_required`, which future integration must reconcile. `GET /api/v1/model/status`
+reports the provider state and stored incidents keep explicit `unavailable`/`failed`/`completed`
+triage states. When a verified Adaption Labs endpoint exists, its adapter must implement this
+boundary and satisfy these required properties:
 
 | Requirement              | Detail                                                                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------ |
@@ -169,11 +201,13 @@ limitations and out-of-scope inputs; approver sign-off against the release gates
 ## 10. Open decisions and risks
 
 - Thresholds and acceptance criteria (section 6) are unset.
-- Dataset size, composition, labelling protocol and inter-annotator agreement process are still
-  being defined by the dataset workstream.
+- Human taxonomy approval, manual review of the 8 flagged/quarantined records, and handling of the
+  severity imbalance (especially LOW 14 records and UNKNOWN 2 records) remain open dataset
+  decisions. The proposed taxonomy and splits must not be treated as final training labels.
 - Endpoint contract, availability and cost model from Adaption Labs are unknown.
 - Whether model outputs are surface-classification only or also free-text reports with citations
-  affects schema and evaluation effort.
+  affects schema and evaluation effort; the runtime `TriageResult` currently exposes five triage
+  fields and not yet the full `IncidentTriage` schema.
 - Credit budget for evaluation runs has not been approved; no live calls should occur until it is.
-- Risk: misleadingly high scores on synthetic data; mitigation is to report synthetic and real slices
-  separately and audit leakage.
+- Risk: misleadingly high scores on synthetic or templated data; mitigation is to report synthetic
+  and real slices separately and audit leakage. No model metrics exist yet.

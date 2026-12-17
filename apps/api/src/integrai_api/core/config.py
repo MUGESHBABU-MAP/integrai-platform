@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     mongodb_connect_timeout_ms: int = Field(default=3000, ge=250, le=60000)
     mongodb_server_selection_timeout_ms: int = Field(default=3000, ge=250, le=60000)
 
+    # Temporary server-owned workspace identity for the pre-auth local build.
+    # This is not authentication and must never be accepted from a request body.
+    local_tenant_id: str = Field(default="local-dev", pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000"]
     )

@@ -3,6 +3,9 @@
 - **Status:** Accepted (design only; not implemented)
 - **Date:** 2026-12-17
 - **Deciders:** Founding engineering team
+- **Amendment:** [ADR-0009](0009-incident-workspace-local-tenant-and-model-boundary.md) records the
+  first implementation of this boundary (`ModelProvider` with an unavailable default); the
+  integration and live-provider requirements below remain in force.
 
 ## Context
 

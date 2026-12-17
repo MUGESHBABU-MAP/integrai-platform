@@ -41,6 +41,7 @@ services:
       INTEGRAI_MONGODB_URI: mongodb://${MONGO_APP_USERNAME:-integrai_app}:${MONGO_APP_PASSWORD:-change-me-local-app-password}@mongo:27017/${MONGO_DATABASE:-integrai}?authSource=${MONGO_DATABASE:-integrai}
       INTEGRAI_MONGODB_DATABASE: ${MONGO_DATABASE:-integrai}
       INTEGRAI_CORS_ORIGINS: ${INTEGRAI_CORS_ORIGINS:-http://localhost:3000}
+      INTEGRAI_LOCAL_TENANT_ID: ${INTEGRAI_LOCAL_TENANT_ID:-local-dev}
     depends_on:
       mongo:
         condition: service_healthy

@@ -7,12 +7,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from integrai_api import __version__
-from integrai_api.api import health
+from integrai_api.api import health, incidents, model
 from integrai_api.core.config import Settings, get_settings
 from integrai_api.core.errors import register_exception_handlers
 from integrai_api.core.logging import configure_logging, logger
 from integrai_api.core.middleware import RequestContextMiddleware
 from integrai_api.db.mongo import MongoManager
+from integrai_api.providers.model import UnavailableModelProvider
+from integrai_api.repositories.incidents import MongoIncidentRepository
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             server_selection_timeout_ms=resolved_settings.mongodb_server_selection_timeout_ms,
         )
         app.state.mongo = mongo
+        app.state.incident_repository = MongoIncidentRepository(mongo.database)
         logger.info("application started", extra={"event": "startup"})
         try:
             yield
@@ -42,7 +45,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=resolved_settings.app_name,
         version=__version__,
         description=(
-            "IntegrAI backend foundation. Incident workflows and AI inference are not enabled."
+            "IntegrAI backend. Incident workspace is enabled; AI inference remains disabled "
+            "until a verified model provider exists."
         ),
         docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
@@ -50,12 +54,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.model_provider = UnavailableModelProvider()
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=["Content-Type"],
         expose_headers=["X-Request-ID"],
     )
@@ -64,5 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(incidents.router)
+    app.include_router(model.router)
 
     return app

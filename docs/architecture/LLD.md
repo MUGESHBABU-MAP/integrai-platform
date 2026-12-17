@@ -1,9 +1,17 @@
 # Low-Level Design — IntegrAI (Phase 1)
 
 - **Status:** describes the code and configuration actually present in this repository as of
-  2026-12-17. Planned extension points are marked “planned”.
+  2026-12-17, plus the incident-workspace milestone. Planned extension points are marked “planned”.
 - **Related:** [HLD.md](HLD.md), [ADR index](decisions/README.md),
-  [TESTING_STRATEGY.md](../engineering/TESTING_STRATEGY.md).
+  [TESTING_STRATEGY.md](../engineering/TESTING_STRATEGY.md),
+  [ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md).
+
+> **Milestone update (2026-12-17):** The incident workspace adds `providers/model.py`,
+> `repositories/incidents.py`, `services/incidents.py`, `schemas/incident.py`, `schemas/model.py`,
+> `api/incidents.py` and `api/model.py` in the API, and the `/incidents`, `/incidents/[id]` routes
+> plus incident components, `lib/incidents.ts` and tests in the web app. Sections 2.1–2.3 and
+> 4.2/5 below include the new settings, wiring and tests; the earlier foundation description
+> remains accurate for the rest.
 
 ## 1. Repository layout
 
@@ -26,23 +34,35 @@ apps/api/
       middleware.py         RequestContextMiddleware
       errors.py             ErrorCode, AppError, handlers, register_exception_handlers()
     db/mongo.py             MongoManager
+    providers/model.py      ModelProvider, TriageRequest, UnavailableModelProvider
+    repositories/incidents.py  IncidentRepository, MongoIncidentRepository, IncidentStorageError
+    services/incidents.py   IncidentService
     api/
-      dependencies.py       get_mongo_manager()
+      dependencies.py       get_mongo_manager/get_app_settings/get_incident_repository/get_model_provider/get_incident_service
       health.py             /health/live, /health/ready
-    schemas/health.py       LiveResponse, ReadinessChecks, ReadinessResponse
+      incidents.py          /api/v1/incidents (POST, GET, GET /{id})
+      model.py              /api/v1/model/status
+    schemas/
+      incident.py           IncidentCreate, StoredIncident, IncidentResponse, TriageState, TriageResult
+      model.py              ModelStatusResponse
+      health.py             LiveResponse, ReadinessChecks, ReadinessResponse
   tests/
-    conftest.py             isolation, settings, app, client fixtures
-    unit/                   config, logging, middleware, errors
-    integration/            health endpoints + live MongoDB test
+    conftest.py             isolation, settings, app, client, fake repository fixtures
+    fakes.py                InMemoryIncidentRepository, FailingIncidentRepository
+    unit/                   config, logging, middleware, errors, incident schemas/service, model provider
+    integration/            health + incident HTTP tests, live MongoDB repository/health tests
 apps/web/
   package.json, package-lock.json, tsconfig.json, next.config.ts
   eslint.config.mjs, .prettierrc.json, .prettierignore, postcss.config.mjs
   vitest.config.ts, .env.example, Dockerfile, .dockerignore
   src/
-    app/                    layout.tsx, page.tsx, globals.css, icon.svg
-    components/             brand, site-header, section-intro, capability-card, platform-status
-    lib/                    env.ts, health.ts
-  tests/                    setup.ts, test-helpers.ts, env/health/page/platform-status tests
+    app/                    layout.tsx, page.tsx, globals.css, icon.svg, incidents/page.tsx, incidents/[id]/page.tsx
+    components/             brand, site-header, site-footer, section-intro, capability-card, platform-status,
+                            incident-labels, incident-workspace, incident-detail, triage-panel
+    lib/                    env.ts, health.ts, incidents.ts
+  tests/                    setup/helpers/fixtures, env/health/page/platform-status/incident-library/triage/workspace/detail tests
+ml/                         independent uv project: dataset audit, cleaning, validation, taxonomy, splitting, reports
+docs/ml/                    dataset engineering README and report
 infra/mongo/init.js         idempotent local app-user bootstrap
 docker-compose.yml          mongo + api + web
 Makefile                    developer commands
@@ -67,6 +87,7 @@ Makefile                    developer commands
 | `mongodb_connect_timeout_ms`       | `int` 250–60000                                  | `3000`                    | PyMongo `connectTimeoutMS` |
 | `mongodb_server_selection_timeout_ms` | `int` 250–60000                               | `3000`                    | PyMongo `serverSelectionTimeoutMS` |
 | `cors_origins`                     | `Annotated[list[str], NoDecode]`                 | `["http://localhost:3000"]` | String env values are split on commas; each entry validated as http(s) URL with no path/credentials/query/fragment; trailing `/` stripped; list must be non-empty |
+| `local_tenant_id`                  | `str` pattern `^[a-z0-9][a-z0-9_-]{0,63}$`       | `local-dev`               | Temporary server-owned workspace identity for the pre-auth local incident workspace; never accepted from client input |
 
 `get_settings()` is `lru_cache`d; tests construct isolated `Settings(_env_file=None, ...)` instances
 and the autouse fixture removes ambient `INTEGRAI_*` env vars (keeping `INTEGRAI_TEST_*`).
@@ -77,16 +98,19 @@ and the autouse fixture removes ambient `INTEGRAI_*` env vars (keeping `INTEGRAI
 
 1. Resolves settings (`settings or get_settings()`).
 2. Calls `configure_logging(settings)`.
-3. Defines `lifespan`: constructs `MongoManager` from settings, assigns `app.state.mongo`, logs
-   `startup`; on shutdown awaits `mongo.close()` and logs `shutdown`.
+3. Defines `lifespan`: constructs `MongoManager` from settings, assigns `app.state.mongo` and
+   `app.state.incident_repository = MongoIncidentRepository(mongo.database)`, logs `startup`; on
+   shutdown awaits `mongo.close()` and logs `shutdown`.
 4. Creates `FastAPI` with title, version, description, `docs_url="/docs"` and
    `openapi_url="/openapi.json"` only when `environment != "production"`, `redoc_url=None`.
-5. Attaches `resolved_settings` to `app.state.settings`.
+5. Attaches `resolved_settings` to `app.state.settings` and `UnavailableModelProvider()` to
+   `app.state.model_provider`.
 6. Adds `CORSMiddleware` (`allow_origins=settings.cors_origins`, `allow_credentials=False`,
-   `allow_methods=["GET"]`, `allow_headers=["Content-Type"]`, `expose_headers=["X-Request-ID"]`).
+   `allow_methods=["GET", "POST"]`, `allow_headers=["Content-Type"]`,
+   `expose_headers=["X-Request-ID"]`).
 7. Adds `RequestContextMiddleware` last so it is outermost and every response (including CORS
    preflights and errors) receives a request ID and access log entry.
-8. Registers exception handlers and the health router.
+8. Registers exception handlers and the health, incident and model routers.
 
 The factory enables isolated test apps and future alternate configurations without global state
 beyond logging.
@@ -263,7 +287,7 @@ appropriate.
 | Service | Image / build           | Environment (from `.env`, defaults in compose)                                        | Ports                         | Health check |
 | ------- | ----------------------- | ------------------------------------------------------------------------------------- | ----------------------------- | ------------ |
 | `mongo` | `mongo:8.0`             | root user/password, app user/password, database; mounts `mongo_data:/data/db` and `./infra/mongo/init.js:/docker-entrypoint-initdb.d/01-init.js:ro` | `127.0.0.1:${MONGO_PORT:-27017}:27017` | `mongosh` root ping, `db.adminCommand('ping').ok \| grep -q 1`; 10s interval, 5s timeout, 6 retries, 20s start period |
-| `api`   | build `./apps/api`      | `INTEGRAI_ENVIRONMENT`, `INTEGRAI_LOG_LEVEL`, `INTEGRAI_HOST=0.0.0.0`, `INTEGRAI_PORT=8000`, `INTEGRAI_MONGODB_URI` (app user, `mongo:27017`, `authSource=<db>`), `INTEGRAI_MONGODB_DATABASE`, `INTEGRAI_CORS_ORIGINS` | `127.0.0.1:${API_PORT:-8000}:8000` | Python `urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)`; 10s interval, 5s timeout, 6 retries, 15s start period |
+| `api`   | build `./apps/api`      | `INTEGRAI_ENVIRONMENT`, `INTEGRAI_LOG_LEVEL`, `INTEGRAI_HOST=0.0.0.0`, `INTEGRAI_PORT=8000`, `INTEGRAI_MONGODB_URI` (app user, `mongo:27017`, `authSource=<db>`), `INTEGRAI_MONGODB_DATABASE`, `INTEGRAI_CORS_ORIGINS`, `INTEGRAI_LOCAL_TENANT_ID` | `127.0.0.1:${API_PORT:-8000}:8000` | Python `urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)`; 10s interval, 5s timeout, 6 retries, 15s start period |
 | `web`   | build `./apps/web`      | build arg `NEXT_PUBLIC_API_BASE_URL`                                                    | `127.0.0.1:${WEB_PORT:-3000}:3000` | Node `fetch('http://127.0.0.1:3000/')` non-OK fails; 15s interval, 5s timeout, 5 retries, 15s start period |
 
 Dependencies: `api` waits for `mongo` healthy; `web` waits for `api` healthy. All three services
@@ -291,14 +315,19 @@ never overwrites an existing `.env`.
 ## 5. Test design
 
 Backend (`apps/api/tests`): autouse fixture strips ambient env and restores logging state; `app`
-and `client` fixtures build an isolated app with a stub URI and `TestClient(raise_server_exceptions=False)`.
-Unit suites cover settings validation and masking, JSON formatter fields/context/exceptions,
-request IDs and access-log privacy, and every error handler. Integration suites cover liveness,
-readiness success/failure via a dependency-overridden stub, CORS allow/deny behaviour, and a
-live MongoDB ping test gated on `INTEGRAI_TEST_MONGODB_URI` (marked `integration`). Frontend
-(`apps/web/tests`): Vitest + jsdom, setup registers jest-dom, cleanup and mock restoration; tests
-cover URL normalisation, readiness parsing/fetching, all `PlatformStatus` states including retry,
-and page content/status integration.
+and `client` fixtures build an isolated app with a stub URI, an in-memory incident repository
+override and `TestClient(raise_server_exceptions=False)`. Unit suites cover settings validation and
+masking, JSON formatter fields/context/exceptions, request IDs and access-log privacy, error
+handlers, incident schema invariants, model-provider boundary behaviour and incident service
+orchestration. Integration suites cover liveness, readiness success/failure via a dependency-
+overridden stub, CORS allow/deny behaviour, incident HTTP endpoints (validation, tenant scoping,
+triage states, storage outage, model status) and live MongoDB tests for ping and incident
+repository round-trip/tenant isolation, gated on `INTEGRAI_TEST_MONGODB_URI` (marked
+`integration`). Frontend (`apps/web/tests`): Vitest + jsdom, setup registers jest-dom, cleanup and
+mock restoration; tests cover URL normalisation, readiness parsing/fetching, all `PlatformStatus`
+states including retry, incident parsers/validation/API helpers, the triage panel states, the
+incident workspace (loading/empty/list/validation/submit/errors) and the incident detail view
+(loading/completed/unavailable/failed/not-found/errors), plus page content/status integration.
 
 ## 6. CI design (`.github/workflows/ci.yml`)
 
@@ -329,6 +358,8 @@ no remote is configured in this milestone.
 - **New frontend section/component:** add a server component under `components/`, keep
   interactivity isolated in small client components, add RTL tests for behaviour and copy that
   states implemented vs planned status.
-- **Model gateway (future):** define a protocol and typed request/result models in a new module,
-  implement an unavailable default adapter and an Adaption Labs adapter that requires explicit
-  verified configuration. Register through configuration only; never fall back to another provider.
+- **Model gateway (future):** the protocol, typed request/result models and unavailable default
+  adapter already exist in `providers/model.py`. A future Adaption Labs adapter must implement
+  `ModelProvider`, require explicit verified configuration, stay unavailable by default and never
+  fall back to another provider. See ADR-0006/ADR-0009 and `docs/ml/` for the dataset schema and
+  evaluation prerequisites.

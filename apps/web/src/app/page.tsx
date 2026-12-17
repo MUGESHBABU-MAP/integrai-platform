@@ -1,3 +1,5 @@
+import Link from 'next/link';
+
 import { Brand } from '@/components/brand';
 import { CapabilityCard } from '@/components/capability-card';
 import { PlatformStatus } from '@/components/platform-status';
@@ -51,12 +53,12 @@ const principles = [
   {
     title: 'Tenant isolation by design',
     description:
-      'Every tenant-owned record will carry a tenant identifier, and access will run through tenant-scoped repositories. No tenant data endpoints exist before authentication and authorisation are in place.',
+      'Every incident record carries a server-assigned tenant identifier, and repositories always filter by tenant. The current local workspace is a temporary pre-authentication arrangement, not customer authentication or RBAC.',
   },
   {
     title: 'Uncertainty stays visible',
     description:
-      'Future model output must separate observed evidence from inference, carry calibrated confidence and name what is missing rather than guessing.',
+      'Structured triage separates probable causes from supporting evidence and names missing information and uncertainty. When no model is available, the API says so instead of guessing.',
   },
   {
     title: 'Safe by default',
@@ -250,22 +252,23 @@ export default function HomePage() {
                 IntegrAI is an enterprise technical incident intelligence platform in development.
                 It is being built to help operations, SRE and engineering teams understand failures,
                 identify probable causes and produce structured incident reports — with uncertainty
-                made explicit.
+                made explicit. The incident workspace now captures and tracks technical incidents.
               </p>
 
               <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+                <Link
+                  href="/incidents"
+                  className="inline-flex items-center justify-center gap-2 rounded-full bg-signal-400 px-5 py-3 text-sm font-semibold text-ink-950 transition-colors hover:bg-signal-300"
+                >
+                  Open incident workspace
+                  <span aria-hidden="true">→</span>
+                </Link>
                 <a
                   href="#blueprint"
-                  className="inline-flex items-center justify-center gap-2 rounded-full bg-signal-400 px-5 py-3 text-sm font-semibold text-ink-950 transition-colors hover:bg-signal-300"
+                  className="inline-flex items-center justify-center gap-2 rounded-full border border-white/15 px-5 py-3 text-sm font-medium text-white transition-colors hover:border-white/30 hover:bg-white/5"
                 >
                   Explore the blueprint
                   <ArrowDownIcon />
-                </a>
-                <a
-                  href="#status"
-                  className="inline-flex items-center justify-center rounded-full border border-white/15 px-5 py-3 text-sm font-medium text-white transition-colors hover:border-white/30 hover:bg-white/5"
-                >
-                  View foundation status
                 </a>
               </div>
 
@@ -276,8 +279,9 @@ export default function HomePage() {
                 />
                 <p>
                   <span className="font-semibold text-amber-100">AI integration is pending.</span>{' '}
-                  The specialised model is being developed with Adaption Labs. This build performs
-                  no AI inference and generates no incident analysis.
+                  You can submit, store and review incidents now. Model-backed triage stays
+                  unavailable and no AI analysis is generated until a verified model endpoint
+                  exists.
                 </p>
               </div>
             </div>
@@ -296,7 +300,7 @@ export default function HomePage() {
               id="blueprint-title"
               eyebrow="Platform blueprint"
               title="From scattered signals to a defensible incident record."
-              description="IntegrAI is designed around the work incident teams actually do: gather evidence, reason about cause, choose a safe next step and leave a clear record. Every capability below is planned; none is presented as available today."
+              description="IntegrAI is designed around the work incident teams actually do: gather evidence, reason about cause, choose a safe next step and leave a clear record. Incident capture and tracking are available in the workspace; the wider capabilities below remain planned."
             />
 
             <div className="mt-12 grid gap-5 md:grid-cols-2">
@@ -346,12 +350,12 @@ export default function HomePage() {
 
                 <div className="mt-8 rounded-2xl border border-white/10 bg-white/[0.04] p-5">
                   <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-300">
-                    Model boundary · planned
+                    Model boundary · unavailable by default
                   </p>
                   <p className="mt-2.5 text-sm leading-6 text-slate-300">
-                    The specialised model will sit behind one internal boundary. If no verified
-                    model endpoint is configured, model-backed capabilities stay unavailable. There
-                    is no generic LLM fallback and no synthetic output.
+                    All model access sits behind one internal provider boundary with typed request
+                    and result contracts. The default adapter is unavailable and never fabricates
+                    output. There is no generic LLM fallback and no synthetic analysis.
                   </p>
                 </div>
               </div>
@@ -401,21 +405,23 @@ export default function HomePage() {
           <div className="mx-auto max-w-7xl px-5 sm:px-8">
             <SectionIntro
               id="status-title"
-              eyebrow="Foundation status"
+              eyebrow="Workspace status"
               title="A real foundation, with the boundaries made visible."
-              description="Phase 1 delivers the engineering base, not the full product. This page reports actual service health and clearly separates what is built from what is planned."
+              description="The engineering base and first incident workflow are available. This page reports actual service health and clearly separates what is built from what is planned."
             />
 
             <div className="mt-12 grid gap-5 lg:grid-cols-3">
               <StatusColumn
                 tone="built"
-                title="Built in Phase 1"
+                title="Built and available"
                 badge="Built"
-                description="The engineering base needed to grow the product safely and predictably."
+                description="The engineering base plus the first incident workflow."
                 items={[
                   'Next.js and FastAPI applications with a local Docker Compose stack',
-                  'API liveness and MongoDB readiness checks',
-                  'Structured JSON logs, request IDs and safe error responses',
+                  'Incident submission, MongoDB storage, listing and detail views',
+                  'Structured triage display with explicit unavailable and failed states',
+                  'An unavailable-by-default model provider boundary with no fabricated output',
+                  'API health checks, JSON logs, request IDs and safe error responses',
                   'Strict typing, automated tests and CI configuration',
                 ]}
               />
@@ -423,22 +429,23 @@ export default function HomePage() {
                 tone="planned"
                 title="In progress or planned"
                 badge="Planned"
-                description="Work that is underway or documented as design, but not available as a feature."
+                description="Work that is underway or documented as design, but not yet available as a feature."
                 items={[
-                  'Specialised model and dataset generation with Adaption Labs',
-                  'Model evaluation plan and integration boundary; thresholds are still open',
+                  'Specialised model training and evaluation; dataset engineering and splits are complete',
+                  'Verified model endpoint and evaluation thresholds; both remain open decisions',
                   'OIDC authentication and tenant-scoped RBAC architecture',
+                  'Log and evidence ingestion and broader incident lifecycle management',
                 ]}
               />
               <StatusColumn
                 tone="pending"
                 title="Not enabled in this build"
                 badge="Unavailable"
-                description="Deliberately excluded from the foundation milestone, with no simulated versions."
+                description="Deliberately excluded from this build, with no simulated versions."
                 items={[
-                  'AI inference, incident analysis or generated reports',
-                  'Incident management workflows and tenant-owned data endpoints',
-                  'Authentication provider integration, billing and subscriptions',
+                  'AI inference, generated triage and generated incident reports',
+                  'Authentication provider integration and customer tenant management',
+                  'Billing and subscriptions',
                 ]}
               />
             </div>
@@ -447,7 +454,9 @@ export default function HomePage() {
               The status card above calls this deployment&apos;s{' '}
               <code className="font-mono text-slate-600">/health/ready</code> endpoint from your
               browser. It reports infrastructure health only; it is not a measure of model quality
-              or product readiness.
+              or product readiness. The workspace stores incidents through{' '}
+              <code className="font-mono text-slate-600">/api/v1/incidents</code> for the configured
+              local workspace tenant.
             </p>
           </div>
         </section>
@@ -468,6 +477,9 @@ export default function HomePage() {
               aria-label="Footer"
               className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-slate-400"
             >
+              <Link href="/incidents" className="transition-colors hover:text-white">
+                Incidents
+              </Link>
               <a href="#blueprint" className="transition-colors hover:text-white">
                 Blueprint
               </a>
@@ -479,7 +491,7 @@ export default function HomePage() {
               </a>
             </nav>
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-600">
-              Phase 1 engineering foundation · No AI inference enabled
+              Incident workspace · No AI inference without a verified provider
             </p>
           </div>
         </div>
