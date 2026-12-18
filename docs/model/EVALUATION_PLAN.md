@@ -1,13 +1,16 @@
 # Model Evaluation Plan and Integration Requirements
 
-- **Status:** Planning document for a model that does not yet exist in this repository. Dataset
-  engineering is complete for 991 validated triage examples; no model or evaluation harness exists.
-- **Last updated:** 2026-12-17.
+- **Status:** Evaluation harness prepared; the fine-tuned model lives outside this repository and
+  evaluation is pending. Dataset engineering is complete for 991 validated triage examples. A live
+  inference integration was verified for one incident on 2026-12-18, but no evaluation prediction
+  set, model metrics or human ratings exist.
+- **Last updated:** 2026-12-18.
 - **Related:** [ADR-0006](../architecture/decisions/0006-model-integration-boundary.md),
   [ADR-0009](../architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md),
   [dataset engineering report](../ml/DATASET_ENGINEERING_REPORT.md),
   [PRD.md](../product/PRD.md), [HLD.md](../architecture/HLD.md),
-  [THREAT_MODEL.md](../security/THREAT_MODEL.md).
+  [THREAT_MODEL.md](../security/THREAT_MODEL.md),
+  [ADR-0011](../architecture/decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md).
 
 ## 1. Current reality (read this first)
 
@@ -16,16 +19,34 @@
   991 validated triage examples, 5 quarantined malformed records, 4 unrelated policy records and 0
   validation failures, split deterministically (seed 42) into 694 train / 150 validation / 147 test
   with zero leakage findings. See [DATASET_ENGINEERING_REPORT.md](../ml/DATASET_ENGINEERING_REPORT.md).
-- **No trained model is available. No verified inference endpoint exists.**
+- **No trained weights or production inference endpoint live in this repository.** The
+  fine-tuned `Qwen/Qwen3.5-2B` LoRA adapter (`mugeshbabu/integrai-incident-intelligence`) runs in
+  a temporary Kaggle GPU session behind the opt-in ADR-0011 contract. A real end-to-end run was
+  verified for one incident on 2026-12-18 through a temporary authenticated HTTPS Pinggy tunnel
+  (incident `25a3a919-7ee4-4c43-a12c-96415a8c9881`). That verifies the integration path only;
+  accuracy, quality, availability and evaluation remain unverified, and mocked transport tests are
+  not evaluation evidence.
 - **No evaluation results, metrics, benchmarks or capabilities are claimed anywhere in this
   repository.** Any numbers added later must come from executed runs with a traceable dataset and
-  harness version. Dataset statistics are not model metrics.
+  harness version. Dataset statistics are not model metrics. The prepared offline harness reports
+  evaluation as pending until real model predictions are supplied (see
+  [EVALUATION_HARNESS.md](EVALUATION_HARNESS.md)).
 - The incident workspace is available (submission, MongoDB storage, listing, detail and structured
   triage display). The backend has one model-provider boundary whose default
   `UnavailableModelProvider` reports unavailable and never fabricates output; stored incidents
   record explicit `unavailable`, `failed` or (only with a real provider) `completed` triage states.
-- No AI inference, training, evaluation harness or external LLM integration exists. No Adaption
-  Labs credits may be consumed by development, tests or CI. No paid AI APIs may be used.
+  The runtime `TriageResult` is aligned with the nine-field `IncidentTriage` schema and carries
+  explicit `synthetic` metadata; the deterministic, opt-in, dev-only `MockModelProvider` is
+  implemented under ADR-0010 (rejected in production), and its output is never evaluation
+  evidence.
+- Training happens outside this repository and no paid external LLM integration exists. The
+  temporary Kaggle-hosted Qwen adapter path (ADR-0011) is opt-in, strictly validated and subject
+  to session expiry, changing tunnel URLs and endpoint unavailability. One real inference run was
+  verified end-to-end on 2026-12-18; it is not an evaluation result, and no evaluation result may
+  be updated without scored real outputs. An offline evaluation harness is prepared in
+  `integrai-ml`; it only scores real prediction files and reports pending when none exist. No
+  Adaption Labs credits may be consumed by development, tests or CI, and no paid AI APIs may be
+  used.
 
 ## 2. Evaluation objectives
 
@@ -68,7 +89,8 @@ and remaining evaluation-data requirements are:
   The held-out evaluation set is never used for training or prompt/rule tuning. Re-run leakage
   checks if the dataset changes.
 - **Synthetic/constructed scenarios** clearly labelled as synthetic and reported separately from
-  real-world-derived data.
+  real-world-derived data. Output from any deterministic mock provider (ADR-0010) is never
+  evaluation evidence and must never be included in prediction files or evaluation reports.
 - **Insufficient-evidence subset** where the correct behaviour is to abstain, name missing evidence
   or lower confidence rather than invent a cause.
 - **Adversarial/red-team subset**: prompt injection embedded in logs, misleading evidence, log
@@ -154,30 +176,42 @@ exist. Before any model-backed capability is enabled for users, the team must ap
 
 Until these are agreed and met, model-backed features remain unavailable.
 
-## 7. Evaluation harness requirements (future)
+## 7. Evaluation harness (prepared; see EVALUATION_HARNESS.md)
 
-- Versioned, reproducible run manifests (dataset version, model version, prompts/decoding config,
-  harness commit, environment).
-- Deterministic scoring scripts with unit tests on metric calculations.
-- Recorded fixture/replay mode so product tests and CI never call a live paid endpoint or consume
-  credits; live evaluation runs are explicit, budgeted and approved.
-- Storage of per-item predictions with human-review annotations and comparison across model runs.
-- Per-tenant isolation in any evaluation using real anonymised incidents; evaluation data excluded
-  from product runtime paths.
-- Red-team and safety suites run for every candidate release; regressions block promotion.
+- **Prepared:** offline `integrai-ml evaluate` command scoring real predictions JSONL against the
+  manifest-verified 147-example held-out split, with deterministic reports, per-example failures,
+  pending mode when no predictions are supplied and a human-review worksheet/checklist.
+- **Prepared:** traceable run metadata (dataset/test hashes, predictions hash, run label, model
+  name/version, optional harness commit), reusable existing `IncidentTriage`/`parse_completion`
+  utilities and unit tests on metric calculations.
+- **Prepared:** runtime-independent input contract (manual/offline prediction generation), so the
+  harness never calls a model or consumes credits and does not assume any Adaption Labs export
+  format.
+- **Prepared (contract documented):** automatic versus human-review metric separation; human
+  review rubric and blank worksheet. No human ratings or model metrics exist yet.
+- **Still future:** automated recorded fixture/replay mode for product tests and CI; storage and
+  comparison across multiple model runs with completed human annotations; per-tenant isolation in
+  any evaluation using real anonymised incidents; and red-team/safety suites run for every
+  candidate release (regressions block promotion).
 
 ## 8. Model integration requirements (contract for the future boundary)
 
 The backend already exposes one internal boundary: `ModelProvider` with `TriageRequest`,
 `TriageResult`, `ModelProviderInfo` and the default `UnavailableModelProvider`
 (see [ADR-0009](../architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md)).
-Its current `TriageResult` covers `probable_root_causes` (cause, evidence, confidence),
-`diagnostic_steps`, `recommended_actions`, `missing_information` and `uncertainty_notes`; the
-dataset `IncidentTriage` schema additionally has `incident_category`, `severity`, `summary` and
-`escalation_required`, which future integration must reconcile. `GET /api/v1/model/status`
-reports the provider state and stored incidents keep explicit `unavailable`/`failed`/`completed`
-triage states. When a verified Adaption Labs endpoint exists, its adapter must implement this
-boundary and satisfy these required properties:
+`TriageResult` is aligned with the nine-field `IncidentTriage` schema:
+`incident_category`, `severity`, `summary`, `probable_root_causes` (cause, evidence, confidence),
+`diagnostic_steps`, `recommended_actions`, `missing_information`, `escalation_required` and
+`uncertainty_notes`, with non-empty list constraints. `ModelProviderInfo`, `TriageState` and
+`ModelStatusResponse` carry `synthetic: bool = False`, propagated from the provider by the
+incident service. `GET /api/v1/model/status` reports provider state (including `synthetic`), and
+stored incidents keep explicit `unavailable`/`failed`/`completed` triage states. A deterministic,
+dev-only, explicitly opt-in `MockModelProvider` is permitted only under
+[ADR-0010](../architecture/decisions/0010-deterministic-mock-provider-policy.md); it is selected
+only by explicit configuration, rejected in production, and its output can never be evaluation
+evidence or a fallback for real inference.
+When a verified Adaption Labs endpoint exists, its adapter must implement this boundary and
+satisfy these required properties:
 
 | Requirement              | Detail                                                                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------ |
@@ -206,8 +240,9 @@ limitations and out-of-scope inputs; approver sign-off against the release gates
   decisions. The proposed taxonomy and splits must not be treated as final training labels.
 - Endpoint contract, availability and cost model from Adaption Labs are unknown.
 - Whether model outputs are surface-classification only or also free-text reports with citations
-  affects schema and evaluation effort; the runtime `TriageResult` currently exposes five triage
-  fields and not yet the full `IncidentTriage` schema.
+  affects schema and evaluation effort; the runtime `TriageResult` now matches the nine-field
+  `IncidentTriage` shape, and one live incident produced a schema-valid completed triage on
+  2026-12-18, but behaviour across a broader sample and accuracy remain unverified.
 - Credit budget for evaluation runs has not been approved; no live calls should occur until it is.
 - Risk: misleadingly high scores on synthetic or templated data; mitigation is to report synthetic
   and real slices separately and audit leakage. No model metrics exist yet.

@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     field_validator,
     model_validator,
@@ -60,15 +61,19 @@ class ProbableRootCause(BaseModel):
 
 
 class TriageResult(BaseModel):
-    """Structured triage output returned by a model provider."""
+    """Structured triage output aligned with the trained ``IncidentTriage`` schema."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    probable_root_causes: list[ProbableRootCause] = Field(default_factory=list, max_length=20)
-    diagnostic_steps: list[ShortText] = Field(default_factory=list, max_length=50)
-    recommended_actions: list[ShortText] = Field(default_factory=list, max_length=50)
-    missing_information: list[ShortText] = Field(default_factory=list, max_length=50)
-    uncertainty_notes: list[ShortText] = Field(default_factory=list, max_length=50)
+    incident_category: ShortText
+    severity: Severity
+    summary: ShortText
+    probable_root_causes: list[ProbableRootCause] = Field(min_length=1, max_length=20)
+    diagnostic_steps: list[ShortText] = Field(min_length=1, max_length=50)
+    recommended_actions: list[ShortText] = Field(min_length=1, max_length=50)
+    missing_information: list[ShortText] = Field(min_length=1, max_length=50)
+    escalation_required: StrictBool
+    uncertainty_notes: list[ShortText] = Field(min_length=1, max_length=50)
 
 
 class TriageState(BaseModel):
@@ -79,6 +84,7 @@ class TriageState(BaseModel):
     status: TriageStatus
     provider: ShortText
     model: str | None = Field(default=None, max_length=200)
+    synthetic: bool = False
     reason: str | None = Field(default=None, max_length=500)
     result: TriageResult | None = None
 
@@ -105,13 +111,14 @@ class IncidentCreate(BaseModel):
     severity: Severity
     service: str | None = Field(default=None, max_length=120)
     environment: str | None = Field(default=None, max_length=120)
+    raw_logs: str | None = Field(default=None, max_length=20000)
 
     @field_validator("severity", mode="before")
     @classmethod
     def normalise_severity(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
 
-    @field_validator("service", "environment")
+    @field_validator("service", "environment", "raw_logs")
     @classmethod
     def empty_optional_text_is_none(cls, value: str | None) -> str | None:
         return value or None
@@ -130,6 +137,7 @@ class StoredIncident(BaseModel):
     severity: Severity
     service: str | None = Field(default=None, max_length=120)
     environment: str | None = Field(default=None, max_length=120)
+    raw_logs: str | None = Field(default=None, max_length=20000)
     status: IncidentStatus = IncidentStatus.OPEN
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -148,6 +156,7 @@ class IncidentResponse(BaseModel):
     severity: Severity
     service: str | None
     environment: str | None
+    raw_logs: str | None
     status: IncidentStatus
     created_at: datetime
     updated_at: datetime

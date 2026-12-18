@@ -278,10 +278,14 @@ export default function HomePage() {
                   aria-hidden="true"
                 />
                 <p>
-                  <span className="font-semibold text-amber-100">AI integration is pending.</span>{' '}
-                  You can submit, store and review incidents now. Model-backed triage stays
-                  unavailable and no AI analysis is generated until a verified model endpoint
-                  exists.
+                  <span className="font-semibold text-amber-100">
+                    Triage follows the configured provider.
+                  </span>{' '}
+                  The default model provider is unavailable. Local development can opt into a
+                  deterministic mock provider whose output is always labelled as synthetic demo data
+                  — never real model inference. An explicitly configured temporary Kaggle-hosted
+                  Qwen endpoint can be opted into for integration validation (no production SLA).
+                  Live provider status is shown below.
                 </p>
               </div>
             </div>
@@ -355,7 +359,9 @@ export default function HomePage() {
                   <p className="mt-2.5 text-sm leading-6 text-slate-300">
                     All model access sits behind one internal provider boundary with typed request
                     and result contracts. The default adapter is unavailable and never fabricates
-                    output. There is no generic LLM fallback and no synthetic analysis.
+                    output. An opt-in local-development mock provider returns deterministic output
+                    that is always labelled synthetic and never presented as real inference. There
+                    is no generic LLM fallback.
                   </p>
                 </div>
               </div>
@@ -418,9 +424,10 @@ export default function HomePage() {
                 description="The engineering base plus the first incident workflow."
                 items={[
                   'Next.js and FastAPI applications with a local Docker Compose stack',
-                  'Incident submission, MongoDB storage, listing and detail views',
-                  'Structured triage display with explicit unavailable and failed states',
-                  'An unavailable-by-default model provider boundary with no fabricated output',
+                  'Incident submission, MongoDB storage, listing, detail and re-triage actions',
+                  'Nine-field triage display with explicit completed, unavailable and failed states',
+                  'Model status reporting and synthetic demo-output labelling for the opt-in mock provider',
+                  'An unavailable-by-default model provider boundary with no generic LLM fallback',
                   'API health checks, JSON logs, request IDs and safe error responses',
                   'Strict typing, automated tests and CI configuration',
                 ]}
@@ -439,11 +446,12 @@ export default function HomePage() {
               />
               <StatusColumn
                 tone="pending"
-                title="Not enabled in this build"
+                title="Not enabled by default"
                 badge="Unavailable"
-                description="Deliberately excluded from this build, with no simulated versions."
+                description="Deliberately off by default."
                 items={[
-                  'AI inference, generated triage and generated incident reports',
+                  'Production-grade AI inference and model evaluation',
+                  'Generated incident reports',
                   'Authentication provider integration and customer tenant management',
                   'Billing and subscriptions',
                 ]}
@@ -452,9 +460,11 @@ export default function HomePage() {
 
             <p className="mt-6 max-w-3xl text-xs leading-5 text-slate-500">
               The status card above calls this deployment&apos;s{' '}
-              <code className="font-mono text-slate-600">/health/ready</code> endpoint from your
-              browser. It reports infrastructure health only; it is not a measure of model quality
-              or product readiness. The workspace stores incidents through{' '}
+              <code className="font-mono text-slate-600">/health/ready</code> and{' '}
+              <code className="font-mono text-slate-600">/api/v1/model/status</code> endpoints from
+              your browser. Readiness reports infrastructure health only, and model status reports
+              the configured provider and whether its output is synthetic; neither is a measure of
+              model quality or product readiness. The workspace stores incidents through{' '}
               <code className="font-mono text-slate-600">/api/v1/incidents</code> for the configured
               local workspace tenant.
             </p>
@@ -491,7 +501,7 @@ export default function HomePage() {
               </a>
             </nav>
             <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-600">
-              Incident workspace · No AI inference without a verified provider
+              Incident workspace · No real AI inference without a verified provider
             </p>
           </div>
         </div>

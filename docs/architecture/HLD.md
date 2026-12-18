@@ -1,8 +1,8 @@
 # High-Level Design — IntegrAI
 
-- **Status:** Phase 1 foundation implemented; incident-workspace milestone added. Planned
-  components are labelled as such.
-- **Last updated:** 2026-12-17.
+- **Status:** Phase 1 foundation implemented; incident-workspace milestone and verified temporary
+  model integration added. Planned components are labelled as such.
+- **Last updated:** 2026-12-18.
 - **Related documents:** [PRD.md](../product/PRD.md), [LLD.md](LLD.md),
   [ADRs](decisions/README.md), [THREAT_MODEL.md](../security/THREAT_MODEL.md),
   [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md), [ML dataset docs](../ml/README.md).
@@ -14,14 +14,34 @@
 > workspace identity is server-owned and is **not** OIDC/RBAC authentication; customer endpoints
 > remain gated by ADR-0007. The sections below retain the Phase 1 foundation description and note
 > the incident additions where relevant; see [ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md).
+> **Contract update (2026-12-17):** the runtime `TriageResult` is aligned with the nine-field
+> `IncidentTriage` schema (including non-empty list constraints), and `TriageState`,
+> `ModelProviderInfo` and `ModelStatusResponse` carry explicit `synthetic` metadata propagated by
+> the incident service. [ADR-0010](decisions/0010-deterministic-mock-provider-policy.md) governs
+> the dev-only, explicitly opt-in deterministic `MockModelProvider` (`INTEGRAI_MODEL_PROVIDER=mock`)
+> that is clearly labelled synthetic, rejected in production, never evaluation evidence and never
+> a fallback; `UnavailableModelProvider` remains the default.
+> **Temporary hosting update (2026-12-18):**
+> [ADR-0011](decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md) adds an
+> explicitly opt-in `QwenModelProvider` for the unchanged `Qwen/Qwen3.5-2B` revision
+> `15852e8c16360a2fea060d615a32b45270f8a8fc` LoRA adapter hosted temporarily in a Kaggle
+> notebook. It exposes bearer-protected `/health` and `/predict`, verifies metadata and
+> truncation, and passes raw output through strict backend parsing and schema validation. Live
+> availability is probed through `/health`; there is no fallback to mock or unavailable as a
+> substitute provider. Kaggle session expiry, changing tunnel URLs and endpoint unavailability are
+> documented limits. A live end-to-end run against the Kaggle endpoint succeeded on 2026-12-18
+> through a temporary authenticated HTTPS Pinggy tunnel: live status reported `qwen`, and a real
+> SAP EWM incident was stored with a completed, validated nine-field triage and displayed in the
+> incident detail UI (incident `25a3a919-7ee4-4c43-a12c-96415a8c9881`). This verifies the integration
+> path only; model accuracy, quality, production availability and evaluation remain unverified.
 
 ## 1. Purpose and scope
 
 This document describes the architecture of the IntegrAI foundation and the target architecture it
 is designed to grow into. The repository is a two-application monorepo with a single datastore and a
 local container topology. It includes the first incident workflow (submission, storage, listing,
-detail and structured triage display) and still has **no AI inference** and no customer
-authentication.
+detail and structured triage display), a temporary live-verified Qwen inference integration, and
+still has **no production model service** and no customer authentication.
 
 ## 2. Architectural principles
 
@@ -37,8 +57,10 @@ authentication.
   `tenant_id`, repositories always filter by tenant and indexes lead with `tenant_id`. The current
   incident workspace uses a temporary server-owned local identity; OIDC and tenant-scoped RBAC
   remain mandatory before any customer or multi-tenant deployment.
-- **Explicit model boundary:** one internal `ModelProvider` interface with an unavailable default,
-  no generic LLM fallback and no synthetic output.
+- **Explicit model boundary:** one internal `ModelProvider` interface with an unavailable default
+  and no generic LLM fallback. Synthetic output is prohibited in production paths; the dev-only,
+  explicitly opt-in deterministic `MockModelProvider` is permitted only under ADR-0010, with
+  explicit `synthetic` labelling, and is rejected in production.
 - **Operability from day one:** structured JSON logs, request correlation, liveness/readiness
   separation and deterministic health contracts.
 - **Minimal, independently deployable applications:** two apps, no speculative shared packages or
@@ -91,10 +113,10 @@ cross-origin `GET` request. The API is the only component that talks to MongoDB.
 | Component             | Responsibility                                                                                  |
 | --------------------- | ----------------------------------------------------------------------------------------------- |
 | App Router entry      | `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/incidents/page.tsx`, `src/app/incidents/[id]/page.tsx`, `src/app/globals.css` — page shell, metadata, styles |
-| Presentational UI     | `brand`, `site-header`, `site-footer`, `section-intro`, `capability-card`, `incident-labels`, `triage-panel` — server components |
-| Live status component | `platform-status` (client component) — calls readiness, renders loading/operational/degraded/unavailable/config-error states, retry action, model row always “Pending” |
-| Incident components   | `incident-workspace` (submit form, list, validation/loading/empty/error states) and `incident-detail` (detail, not-found/loading/error, triage panel) — client components |
-| Library modules       | `lib/env.ts` — validates API base URL; `lib/health.ts` — readiness helpers; `lib/incidents.ts` — incident parsers, validation and API helpers |
+| Presentational UI     | `brand`, `site-header`, `site-footer`, `section-intro`, `capability-card`, `incident-labels`, `triage-panel` — server components (triage panel renders all nine fields, explicit states and the synthetic-output warning) |
+| Live status component | `platform-status` (client component) — calls readiness and model status, renders loading/operational/degraded/unavailable/config-error states and model-provider metadata/errors, retry action |
+| Incident components   | `incident-workspace` (submit form, list, validation/loading/empty/error states) and `incident-detail` (detail, not-found/loading/error, triage panel, guarded re-triage action) — client components |
+| Library modules       | `lib/env.ts` — validates API base URL; `lib/health.ts` — readiness helpers; `lib/model-status.ts` — model-status parsing and API helper; `lib/incidents.ts` — incident parsers, validation and API helpers including re-triage |
 | Edge/security config  | `next.config.ts` — `output: 'standalone'`, `poweredByHeader: false`, security headers            |
 
 ### 4.2 API application (`apps/api`)
@@ -111,9 +133,13 @@ cross-origin `GET` request. The API is the only component that talks to MongoDB.
 | `db/mongo.py`             | `MongoManager`: async client lifecycle, database accessor, `ping()`, `close()`                   |
 | `api/dependencies.py`     | FastAPI dependencies for MongoDB manager, settings, incident repository/service, model provider  |
 | `api/health.py`           | `GET /health/live`, `GET /health/ready`                                                          |
-| `api/incidents.py`        | `POST /api/v1/incidents`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{id}`                 |
+| `api/incidents.py`        | `POST /api/v1/incidents`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{id}`, `POST /api/v1/incidents/{id}/triage` |
 | `api/model.py`            | `GET /api/v1/model/status`                                                                       |
-| `providers/model.py`      | `ModelProvider` protocol, typed `TriageRequest`, `UnavailableModelProvider`                      |
+| `providers/model.py`      | `ModelProvider` protocol with `status()`/`aclose()`, typed `TriageRequest`, `UnavailableModelProvider` |
+| `providers/qwen.py`       | Opt-in temporary Kaggle Qwen provider: bearer auth, bounded HTTP timeouts, `/health` probe, `/predict` metadata/truncation checks, strict output parsing |
+| `providers/mock.py`       | Opt-in dev-only deterministic synthetic `MockModelProvider`                                     |
+| `providers/factory.py`    | Explicit provider selection with no silent fallback                                              |
+| `providers/strict_output.py` | Strict raw JSON/single-fence parsing rejecting prose, duplicate keys, non-finite numbers and extra/invalid triage fields |
 | `repositories/incidents.py` | Tenant-scoped `IncidentRepository` protocol and `MongoIncidentRepository` with tenant-leading indexes |
 | `services/incidents.py`   | Incident orchestration: triage state handling, persistence, safe storage errors                   |
 | `schemas/incident.py`     | Incident request/response, triage and persistence contracts with consistency validation          |
@@ -174,9 +200,11 @@ On `PyMongoError`/`TimeoutError` it logs a warning and returns 503 with
 ### 5.4 Frontend connectivity flow
 
 On mount (and on user retry), `PlatformStatus` reads `NEXT_PUBLIC_API_BASE_URL`, validates it,
-calls `fetchReadiness`, and maps the result to one of: loading, operational, degraded (API reachable,
-MongoDB not ready), unavailable (network failure, unexpected payload, or invalid configuration).
-An `AbortController` cancels in-flight requests on unmount. The model row is always “Pending”.
+calls `fetchReadiness` and `fetchModelStatus` in parallel, and maps readiness to one of: loading,
+operational, degraded (API reachable, MongoDB not ready), unavailable (network failure, unexpected
+payload, or invalid configuration). Model availability, provider, model name, synthetic status and
+reason are rendered from `/api/v1/model/status`; loading and API failures are shown explicitly and
+the mock provider is never assumed. An `AbortController` cancels in-flight requests on unmount.
 
 ## 6. Deployment topology
 
@@ -248,35 +276,51 @@ risks are in [THREAT_MODEL.md](../security/THREAT_MODEL.md).
   requires this architecture to be implemented and verified. The localhost-only incident workspace
   is a temporary exception recorded in ADR-0009.
 
-## 8. Model integration architecture (boundary implemented; provider unavailable)
+## 8. Model integration architecture (boundary implemented; unavailable by default)
 
-The first implementation of the model boundary exists in the backend:
+The model boundary exists in the backend with an explicit provider factory:
 
 ```text
 Incident service
         │  TriageRequest (title, description, category, severity, service, environment)
         ▼
-ModelProvider protocol  ──►  UnavailableModelProvider (default, wired today)
+ModelProvider protocol  ──►  UnavailableModelProvider (default)
+        │                    MockModelProvider (opt-in local-dev only; synthetic=true)
+        │                    QwenModelProvider (opt-in temporary Kaggle endpoint; strict contract)
         │                    Future verified Adaption Labs adapter (not implemented)
         ▼
-Typed TriageResult: probable_root_causes (cause/evidence/confidence), diagnostic_steps,
-                    recommended_actions, missing_information, uncertainty_notes
+Typed TriageResult: incident_category, severity, summary, probable_root_causes
+                    (cause/evidence/confidence), diagnostic_steps, recommended_actions,
+                    missing_information, escalation_required, uncertainty_notes
+                    (aligned with the nine-field IncidentTriage schema)
                     or explicit unavailable / failed triage state with no result
 ```
 
 Incident records persist an explicit `triage` state (`unavailable`, `failed` or, only from an
-available provider, `completed`). `GET /api/v1/model/status` reports the provider's availability.
+available provider, `completed`), including `synthetic` metadata copied from the provider.
+`GET /api/v1/model/status` reports the provider's availability and `synthetic` flag.
 The future AI path remains deliberately isolated:
 
 Rules for the boundary (see [ADR-0006](decisions/0006-model-integration-boundary.md),
-[ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md) and
+[ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md),
+[ADR-0010](decisions/0010-deterministic-mock-provider-policy.md) and
 [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md)):
 
 - Disabled by default; if no verified endpoint is configured, model-backed features report
   “unavailable/pending”. There is no generic external LLM fallback.
-- No synthetic or cached fake model output in production paths or UI.
+- No synthetic or cached model output in production paths. ADR-0010 governs the deterministic,
+  dev-only, explicitly opt-in `MockModelProvider` clearly labelled `synthetic: true`, rejected in
+  production, never used as evaluation evidence and never a fallback when real inference fails.
 - Requests/responses are typed and validated; outputs must be structured, cite evidence and express
   uncertainty. The gateway never executes diagnostic actions.
+- The temporary Kaggle Qwen provider implements this boundary for integration validation only
+  (ADR-0011). It sends `Authorization: Bearer` to `/health` and `/predict`, verifies the exact
+  response envelope and `model`/`model_revision`/`adapter`/`hit_max_new_tokens` metadata, rejects
+  invalid/truncated/prose/duplicate-key/non-finite output, and never repairs or logs raw output.
+  The Kaggle session can expire, its tunnel URL can change and the endpoint can be unavailable;
+  there is no production SLA and no fallback provider. A live end-to-end run succeeded for one
+  incident on 2026-12-18 over a temporary Pinggy HTTPS tunnel; that is integration evidence only,
+  not accuracy, evaluation or production-availability evidence.
 - Evaluation and tests use recorded fixtures/replays, never live credits by default; a credit-budget
   guard and explicit opt-in are required before any live call.
 - Gateway authentication, egress restrictions, timeouts, retries with budgets and audit logging are
@@ -321,5 +365,7 @@ architecture decisions:
 ## 12. Known limitations
 
 See README “Known limitations” and the threat model. At architecture level: no auth/tenancy
-enforcement exists yet, no business data model exists, no production topology or observability
-backend exists, and no model integration exists.
+enforcement exists yet, no business data model exists, and no production topology, observability
+backend or production model service exists. A temporary Kaggle-hosted Qwen path was verified live
+for one incident on 2026-12-18; production hosting, evaluation and permanent inference remain
+future work.

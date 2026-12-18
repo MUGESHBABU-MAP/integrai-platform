@@ -1,8 +1,8 @@
 # Testing Strategy — IntegrAI
 
 - **Status:** describes the automated tests and quality gates implemented in the foundation,
-  incident-workspace milestone and ML dataset pipeline.
-- **Last updated:** 2026-12-17.
+  incident-workspace milestone, temporary Qwen provider and ML dataset/evaluation-harness work.
+- **Last updated:** 2026-12-18.
 
 ## 1. Goals
 
@@ -23,7 +23,7 @@
 | Backend HTTP/integration (stubbed dependencies) | Pytest + Starlette `TestClient` | `apps/api/tests/integration/test_health.py`, `test_incidents.py` | None |
 | Backend live MongoDB | Pytest + `AsyncMongoClient` | `apps/api/tests/integration/test_mongo.py`, `test_incidents_mongo.py` | Compose/CI MongoDB, gated by `INTEGRAI_TEST_MONGODB_URI` |
 | ML unit | Pytest | `ml/tests/` | None (pure pipeline functions and synthetic fixtures) |
-| Frontend unit | Vitest (jsdom) | `apps/web/tests/env.test.ts`, `health.test.ts`, `incidents-lib.test.ts` | None (fetch stubbed) |
+| Frontend unit | Vitest (jsdom) | `apps/web/tests/env.test.ts`, `health.test.ts`, `model-status.test.ts`, `incidents-lib.test.ts` | None (fetch stubbed) |
 | Frontend component/integration | Vitest + React Testing Library | `apps/web/tests/platform-status.test.tsx`, `page.test.tsx`, `triage-panel.test.tsx`, `incident-workspace.test.tsx`, `incident-detail.test.tsx` | None (fetch stubbed) |
 | Build/type/static gates | `tsc --noEmit`, ESLint, Prettier, Ruff, Mypy (apps/api and ml), `next build` | both apps and ML | None |
 | Compose validation | `docker compose config --quiet` | root | None |
@@ -53,10 +53,15 @@
 | `unit/test_middleware.py` | Unique request IDs per response; access log is one JSON record with request ID/method/path/status/duration, and query-string tokens or Authorization headers never appear |
 | `unit/test_errors.py` | `AppError` envelope with details; 404 and 405 envelopes and `Allow` header; framework HTTP detail not exposed; 422 validation details contain location/type but not raw input; unexpected exception returns generic 500 without internal message and logs server-side |
 | `unit/test_incident_schemas.py` | Incident trimming/severity normalisation, blank optional handling, field limits, forbidden client-owned fields, triage state/result consistency |
-| `unit/test_model_provider.py` | `UnavailableModelProvider` reports unavailable honestly and raises instead of fabricating triage |
-| `unit/test_incidents_service.py` | Default unavailable triage state persisted, available-provider result stored, provider-unavailable/failure handling without losing the incident, safe 503 storage errors, 404 not found, local tenant setting validation |
+| `unit/test_config.py` | Prefixed env loading, Mongo/CORS validation and masking, model-provider selection, Qwen configuration requirements, URL/timeout bounds and API-key masking |
+| `unit/test_model_provider.py` | `UnavailableModelProvider` reports unavailable honestly and raises instead of fabricating triage; explicit factory selection |
+| `unit/test_mock_model_provider.py` | Deterministic opt-in synthetic mock output, metadata labelling and request-driven deterministic fields |
+| `unit/test_strict_output.py` | Strict raw JSON/single-fence parsing; rejects prose, duplicate keys, `NaN`/`Infinity`, extra/missing/invalid nine-field `TriageResult` data |
+| `unit/test_qwen_provider.py` | Mocked HTTP transport only: bearer auth on `/health` and `/predict`, exact incident payload, live status/error mapping, timeouts, metadata mismatch, truncation, invalid envelopes/output, no secret/upstream-body leakage, client lifecycle, no mock fallback; not real inference |
+| `unit/test_incidents_service.py` | Default unavailable triage state persisted, available-provider result stored, live provider status, provider-unavailable/failure handling without losing the incident, safe 503 storage errors, 404 not found, local tenant setting validation |
 | `integration/test_health.py` | Liveness contract; readiness 200 with stub reachable; readiness 503 when stub raises `PyMongoError`; CORS allows configured origin and exposes `X-Request-ID`; unconfigured origin receives no allow-origin header |
 | `integration/test_incidents.py` | Incident create/list/detail over HTTP, honest unavailable triage state, client-owned field rejection with no raw input echoed, tenant isolation across settings overrides, completed/failed triage with stub providers, safe 503 storage outage, model status default/injected, CORS POST preflight |
+| `integration/test_model_provider_wiring.py` | Explicit app wiring for mock provider metadata and no mock fallback when a configured provider fails |
 | `integration/test_mongo.py` | Real `MongoManager` connects, authenticates and pings a live MongoDB, then closes; asserts database handle name; skipped when `INTEGRAI_TEST_MONGODB_URI` is unset |
 | `integration/test_incidents_mongo.py` | Real incident repository round-trip and tenant isolation in live MongoDB, plus tenant-leading index creation; skipped when `INTEGRAI_TEST_MONGODB_URI` is unset |
 
@@ -74,12 +79,13 @@ objects with optional status and `x-request-id`.
 | ----- | -------------- |
 | `env.test.ts` | Default URL, whitespace/trailing-slash normalisation, rejection of relative URLs, non-http schemes, credentials, query strings and fragments |
 | `health.test.ts` | Valid readiness parsing, rejection of malformed payloads, ready result with request ID, degraded 503 parsing, network failure, malformed/non-JSON response, AbortError propagation |
-| `platform-status.test.tsx` | Loading state (with model always “Pending”); operational state shows API Connected/MongoDB Ready/request ID prefix and still no AI claim; degraded state; unexpected response state; invalid configuration without network call; failure then retry recovers (fetch called twice) |
-| `page.test.tsx` | Hero heading, explicit pending-AI notice, pending badges, built/not-enabled columns, footer disclaimer, skip link, and live status integration |
-| `incidents-lib.test.ts` | Incident/triage runtime parsers and consistency rejection, list payload parsing, form validation/trimmed payload, timestamp formatting, list/detail/create API helpers, network/validation/404/503/500/unexpected-response mapping, abort propagation |
-| `triage-panel.test.tsx` | Completed structured triage sections (root causes with evidence/confidence, diagnostic steps, recommended actions, missing information, uncertainty notes), unavailable/failed explanations with no fabricated sections, empty-list states |
+| `model-status.test.ts` | Unavailable and synthetic mock model-status parsing, strict exact backend fields, malformed payload rejection, model-status API fetch, network/API/unexpected-response failures, abort propagation |
+| `platform-status.test.tsx` | Loading readiness and model status; operational state with unavailable provider (no mock assumption); active synthetic mock metadata; model status API/network failures; degraded/unexpected/config states; retry recovers both endpoints |
+| `page.test.tsx` | Hero heading, provider-aware notice without hardcoded pending-AI claims, neutral model-status link, built/not-enabled columns, footer disclaimer, skip link, and live readiness/model-status integration |
+| `incidents-lib.test.ts` | Incident/triage runtime parsers including all nine result fields and synthetic metadata, strict exact fields, list bounds and text lengths, consistency rejection, list payload parsing, form validation/trimmed payload, timestamp formatting, list/detail/create/re-triage API helpers, network/validation/404/503/500/unexpected-response mapping, abort propagation |
+| `triage-panel.test.tsx` | All nine structured triage fields (summary, incident category, severity, root causes with supporting evidence/confidence, diagnostic steps, remediation actions, escalation required, missing information, uncertainty notes), exact synthetic warning and explanation only when synthetic, unavailable/failed explanations with no fabricated sections, empty-list states |
 | `incident-workspace.test.tsx` | List loading/empty/rendered rows, load failure + request trace + retry, invalid API configuration, client validation, trimmed submit + list update + form reset, backend 422 field errors preserving values, 503 storage error, submit configuration error |
-| `incident-detail.test.tsx` | Loading, full detail with completed triage, unavailable/failed triage, not-found without retry, load failure + retry recovery, unexpected payload, invalid configuration |
+| `incident-detail.test.tsx` | Loading, full detail with completed triage, synthetic warning, unavailable/failed triage, not-found without retry, load failure + retry recovery, unexpected payload, invalid configuration, re-triage loading/success refresh, re-triage API failure preserving detail, duplicate-submission prevention |
 
 Tests assert user-visible roles, text and request calls; they do not snapshot CSS. Visual review is
 manual in a browser.
@@ -124,7 +130,8 @@ If Compose maps MongoDB to a non-default host port, adjust the URI port accordin
 
 No real secrets are used in CI; the MongoDB credentials in the workflow are ephemeral placeholders
 for the service container. No credits or external AI services are involved. The workflow is
-committed and locally syntax-checked; it has not yet run on GitHub (no remote configured).
+committed and locally syntax-checked against the configured `origin` remote
+(`MUGESHBABU-MAP/integrai-platform`); it has not yet been observed running on GitHub.
 
 ## 7. Test data and isolation rules
 
@@ -138,16 +145,28 @@ committed and locally syntax-checked; it has not yet run on GitHub (no remote co
 
 ## 8. Current results and gaps
 
-Latest local verification for the incident-workspace milestone is reported in the delivery summary.
-At the time of writing:
+Latest local verification (2026-12-18) before the GitHub update:
 
-- **Backend:** Ruff format/lint, Mypy (strict), 70 non-integration tests and 2 live MongoDB
-  integration tests against the Compose stack passed.
-- **Frontend:** Prettier, ESLint, TypeScript (`tsc --noEmit`), 77 tests across 8 files and the
+- **Backend:** Ruff format/lint, Mypy (strict) and `251 passed, 2 skipped` (the two live-MongoDB
+  tests skip without `INTEGRAI_TEST_MONGODB_URI`).
+- **Live MongoDB integration:** the tenant-isolation/round-trip test in
+  `test_incidents_mongo.py` passed against the Compose MongoDB in the dedicated `integrai_test`
+  database, which was dropped and verified absent afterwards. The least-privilege app user is
+  scoped to the application database, so this test needs credentials authorized on the test
+  database (local root credentials or the CI user).
+- **Frontend:** Prettier, ESLint, TypeScript (`tsc --noEmit`), 124 tests across 9 files and the
   Next.js production build passed; `/`, `/incidents` and `/incidents/[id]` compile.
-- **ML:** Ruff format/lint, Mypy (strict), 44 tests and `uv.lock` checks passed; two pipeline reruns
-  were byte-identical and the raw SHA-256 was unchanged.
-- **Compose:** `docker compose config --quiet` passed and all three containers were healthy.
+- **ML:** Ruff format/lint, Mypy (strict), 51 tests and `uv.lock --locked` checks passed.
+- **Compose/locks:** `docker compose config --quiet` passed; `uv lock --locked` passed for both
+  the API and ML projects.
+- **Live inference integration (manual, 2026-12-18):** a real Kaggle GPU-hosted
+  `Qwen/Qwen3.5-2B` + `mugeshbabu/integrai-incident-intelligence` LoRA adapter was reached over a
+  temporary authenticated HTTPS Pinggy tunnel from the Docker Compose API.
+  `GET /api/v1/model/status` returned `available: true`, `provider: "qwen"`,
+  `synthetic: false`, `reason: null`; a SAP EWM incident was created (HTTP 201), persisted and
+  returned `triage.status: "completed"` with all nine validated fields, and the detail page
+  rendered it (incident `25a3a919-7ee4-4c43-a12c-96415a8c9881`). This was a manual integration
+  check, not a CI test, and is not accuracy or evaluation evidence.
 
 Gaps and planned improvements:
 
@@ -156,12 +175,16 @@ Gaps and planned improvements:
   tests that stub fetch.
 - No coverage measurement or thresholds.
 - No generated contract tests between frontend runtime parsers and backend Pydantic models; the
-  shapes are covered independently and must be kept aligned manually.
-- No performance, soak, fuzz or security scanning tests.
-- No model evaluation tests yet; the harness will be built with recorded fixtures so CI never calls
-  a live model or spends credits (see [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md)).
+  shapes are covered independently and must be kept aligned manually. The notebook endpoint cell
+  in the runbook was checked manually against `QwenModelProvider` with a stub model, not in CI.
+- No performance, soak, fuzz, outage-injection or security scanning tests; temporary-tunnel expiry
+  and endpoint outage behaviour are covered by transport-mocked provider tests, not live chaos
+  tests.
+- The offline evaluation harness is implemented and tested with synthetic fixtures; no scored
+  real-model prediction set or model metrics exist yet. The single 2026-12-18 verified incident is
+  not an evaluation dataset (see [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md)).
 - Tenant-isolation tests currently cover the temporary server-owned local workspace identity (HTTP
   override and live MongoDB repository tests). Customer OIDC/RBAC object-level isolation tests are
   mandatory before customer deployment (ADR-0007).
-- ML tests cover the pipeline logic with synthetic fixtures; human review of flagged records,
-  taxonomy approval and model evaluation remain future work.
+- ML tests cover the pipeline and evaluation-harness logic with synthetic fixtures; human review
+  of flagged records, taxonomy approval and model evaluation remain future work.

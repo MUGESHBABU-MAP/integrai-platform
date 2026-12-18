@@ -64,3 +64,21 @@ async def get_incident(
     """Return one incident scoped to the current workspace tenant."""
 
     return await service.get_incident(tenant_id=settings.local_tenant_id, incident_id=incident_id)
+
+
+@router.post(
+    "/{incident_id}/triage",
+    response_model=IncidentResponse,
+    summary="Re-run triage for an existing incident",
+)
+async def triage_incident(
+    incident_id: Annotated[str, Path(min_length=1, max_length=128)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    service: Annotated[IncidentService, Depends(get_incident_service)],
+) -> IncidentResponse:
+    """Re-run triage for an existing incident scoped to the workspace tenant."""
+
+    return await service.triage_incident(
+        tenant_id=settings.local_tenant_id,
+        incident_id=incident_id,
+    )

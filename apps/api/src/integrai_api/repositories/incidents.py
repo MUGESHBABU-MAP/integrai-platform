@@ -1,12 +1,14 @@
 """Tenant-scoped incident persistence."""
 
 import asyncio
+from datetime import datetime
 from typing import Any, Protocol
 
+from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
-from integrai_api.schemas.incident import StoredIncident
+from integrai_api.schemas.incident import StoredIncident, TriageState
 
 
 class IncidentStorageError(Exception):
@@ -28,6 +30,17 @@ class IncidentRepository(Protocol):
 
     async def get_for_tenant(self, tenant_id: str, incident_id: str) -> StoredIncident | None:
         """Return one tenant-owned incident or ``None`` when it is not visible."""
+
+        ...
+
+    async def update_triage(
+        self,
+        tenant_id: str,
+        incident_id: str,
+        triage: TriageState,
+        updated_at: datetime,
+    ) -> StoredIncident | None:
+        """Replace one tenant-owned incident's triage state and updated timestamp."""
 
         ...
 
@@ -100,4 +113,22 @@ class MongoIncidentRepository:
             document = await self._collection.find_one({"tenant_id": tenant_id, "_id": incident_id})
         except PyMongoError as exc:
             raise IncidentStorageError("Could not load the incident.") from exc
+        return self._from_document(document) if document is not None else None
+
+    async def update_triage(
+        self,
+        tenant_id: str,
+        incident_id: str,
+        triage: TriageState,
+        updated_at: datetime,
+    ) -> StoredIncident | None:
+        await self.ensure_indexes()
+        try:
+            document = await self._collection.find_one_and_update(
+                {"tenant_id": tenant_id, "_id": incident_id},
+                {"$set": {"triage": triage.model_dump(mode="python"), "updated_at": updated_at}},
+                return_document=ReturnDocument.AFTER,
+            )
+        except PyMongoError as exc:
+            raise IncidentStorageError("Could not update incident triage.") from exc
         return self._from_document(document) if document is not None else None

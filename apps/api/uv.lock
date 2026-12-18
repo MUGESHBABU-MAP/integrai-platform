@@ -193,6 +193,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pymongo" },
@@ -202,7 +203,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx2" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
@@ -211,6 +211,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.168.1,<1.0.0" },
+    { name = "httpx2", specifier = ">=2.0.0,<3.0.0" },
     { name = "pydantic", specifier = ">=2.14.4,<3.0.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4,<3.0.0" },
     { name = "pymongo", specifier = ">=4.20.3,<5.0.0" },
@@ -220,7 +221,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2.0.0,<3.0.0" },
     { name = "mypy", specifier = ">=2.5.0,<3.0.0" },
     { name = "pytest", specifier = ">=9.2.0,<10.0.0" },
     { name = "ruff", specifier = ">=0.17.7,<1.0.0" },

@@ -4,8 +4,11 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { getApiBaseUrl } from '@/lib/env';
 import { fetchReadiness, type ReadinessResult } from '@/lib/health';
+import { fetchModelStatus, type ModelStatusResult } from '@/lib/model-status';
 
 type PlatformState = { phase: 'loading' } | { phase: 'settled'; result: ReadinessResult };
+
+type ModelState = { phase: 'loading' } | { phase: 'settled'; result: ModelStatusResult };
 
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
@@ -40,11 +43,21 @@ type DerivedStatus = {
   requestId: string | null;
 };
 
+type ModelView = {
+  availability: { label: string; tone: Tone };
+  provider: string;
+  model: string;
+  synthetic: string;
+  reason: string | null;
+  error: string | null;
+  requestId: string | null;
+};
+
 function deriveStatus(state: PlatformState): DerivedStatus {
   if (state.phase === 'loading') {
     return {
       overall: { label: 'Checking platform', tone: 'neutral' },
-      summary: 'Checking the API and its MongoDB connection.',
+      summary: 'Checking the API, MongoDB connection and model provider.',
       api: { label: 'Checking', tone: 'neutral' },
       mongodb: { label: 'Waiting on API', tone: 'neutral' },
       requestId: null,
@@ -56,7 +69,8 @@ function deriveStatus(state: PlatformState): DerivedStatus {
   if (result.state === 'ready') {
     return {
       overall: { label: 'Operational', tone: 'ok' },
-      summary: 'The API and MongoDB are responding. AI model integration is still pending.',
+      summary:
+        'The API and MongoDB are responding. Model availability is reported from the configured provider.',
       api: { label: 'Connected', tone: 'ok' },
       mongodb: { label: 'Ready', tone: 'ok' },
       requestId: result.requestId,
@@ -103,12 +117,67 @@ function deriveStatus(state: PlatformState): DerivedStatus {
   };
 }
 
+function modelErrorMessage(reason: string): string {
+  if (reason === 'configuration') {
+    return 'The API URL is not configured correctly. Check NEXT_PUBLIC_API_BASE_URL.';
+  }
+  if (reason === 'api') {
+    return 'The model status API returned an error. Please try again.';
+  }
+  if (reason === 'unexpected_response') {
+    return 'The model status API returned an unexpected payload.';
+  }
+  return 'Could not reach the model status endpoint. Check that the API is running and try again.';
+}
+
+function deriveModelStatus(state: ModelState): ModelView {
+  if (state.phase === 'loading') {
+    return {
+      availability: { label: 'Checking status', tone: 'neutral' },
+      provider: 'Loading…',
+      model: 'Loading…',
+      synthetic: 'Loading…',
+      reason: null,
+      error: null,
+      requestId: null,
+    };
+  }
+
+  if (state.result.state === 'error') {
+    return {
+      availability: { label: 'Status error', tone: 'bad' },
+      provider: 'Not available',
+      model: 'Not available',
+      synthetic: 'Unknown',
+      reason: null,
+      error: modelErrorMessage(state.result.reason),
+      requestId: state.result.requestId,
+    };
+  }
+
+  const { status, requestId } = state.result;
+  return {
+    availability: {
+      label: status.available ? 'Available' : 'Unavailable',
+      tone: status.available ? (status.synthetic ? 'warn' : 'ok') : 'warn',
+    },
+    provider: status.provider,
+    model: status.model ?? 'Not reported',
+    synthetic: status.synthetic ? 'Yes — synthetic demo output' : 'No',
+    reason: status.reason,
+    error: null,
+    requestId,
+  };
+}
+
 export function PlatformStatus() {
   const [state, setState] = useState<PlatformState>({ phase: 'loading' });
+  const [modelState, setModelState] = useState<ModelState>({ phase: 'loading' });
   const [attempt, setAttempt] = useState(0);
 
   const retry = useCallback(() => {
     setState({ phase: 'loading' });
+    setModelState({ phase: 'loading' });
     setAttempt((value) => value + 1);
   }, []);
 
@@ -119,15 +188,24 @@ export function PlatformStatus() {
     const load = async () => {
       try {
         const baseUrl = getApiBaseUrl();
-        const result = await fetchReadiness(baseUrl, { signal: controller.signal });
-        if (active) {
-          setState({ phase: 'settled', result });
+        const [result, modelResult] = await Promise.all([
+          fetchReadiness(baseUrl, { signal: controller.signal }),
+          fetchModelStatus(baseUrl, { signal: controller.signal }),
+        ]);
+        if (!active) {
+          return;
         }
+        setState({ phase: 'settled', result });
+        setModelState({ phase: 'settled', result: modelResult });
       } catch {
         if (active) {
           setState({
             phase: 'settled',
             result: { state: 'unavailable', requestId: null, reason: 'configuration' },
+          });
+          setModelState({
+            phase: 'settled',
+            result: { state: 'error', requestId: null, reason: 'configuration' },
           });
         }
       }
@@ -142,7 +220,9 @@ export function PlatformStatus() {
   }, [attempt]);
 
   const derived = deriveStatus(state);
+  const model = deriveModelStatus(modelState);
   const isLoading = state.phase === 'loading';
+  const isModelLoading = modelState.phase === 'loading';
   const overallTone = TONES[derived.overall.tone];
 
   const rows: Array<{
@@ -165,9 +245,9 @@ export function PlatformStatus() {
     },
     {
       label: 'AI model',
-      description: 'No trained model or verified endpoint yet',
-      value: 'Pending',
-      tone: 'warn',
+      description: 'Configured provider and availability',
+      value: model.availability.label,
+      tone: model.availability.tone,
     },
   ];
 
@@ -222,9 +302,67 @@ export function PlatformStatus() {
             ))}
           </dl>
 
+          <div className="mt-5 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-400">
+                Model provider status
+              </p>
+              {model.requestId && (
+                <span className="font-mono text-[10px] text-slate-500">
+                  request {model.requestId.slice(0, 8)}
+                </span>
+              )}
+            </div>
+
+            {isModelLoading ? (
+              <p className="mt-2 text-sm text-slate-300">
+                Loading provider, model availability and synthetic status…
+              </p>
+            ) : model.error ? (
+              <div role="alert" className="mt-2 text-sm leading-6 text-rose-200">
+                <p className="font-medium">Model status could not be loaded.</p>
+                <p className="mt-0.5 text-rose-200/80">{model.error}</p>
+              </div>
+            ) : (
+              <>
+                <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
+                  <div className="min-w-0">
+                    <dt className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+                      Provider
+                    </dt>
+                    <dd className="mt-1 break-words font-medium text-slate-100">
+                      {model.provider}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+                      Model
+                    </dt>
+                    <dd className="mt-1 break-words font-medium text-slate-100">{model.model}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+                      Synthetic output
+                    </dt>
+                    <dd
+                      className={`mt-1 break-words font-medium ${
+                        model.synthetic.startsWith('Yes') ? 'text-amber-200' : 'text-slate-100'
+                      }`}
+                    >
+                      {model.synthetic}
+                    </dd>
+                  </div>
+                </dl>
+                {model.reason && (
+                  <p className="mt-3 text-xs leading-5 text-slate-400">{model.reason}</p>
+                )}
+              </>
+            )}
+          </div>
+
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <p className="font-mono text-[10px] leading-4 text-slate-500">
-              GET /health/ready{traceSuffix}
+              GET /health/ready{traceSuffix} · GET /api/v1/model/status
             </p>
 
             {!isLoading && (

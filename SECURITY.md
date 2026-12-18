@@ -40,10 +40,12 @@ In scope:
   `infra/mongo/`.
 - CI configuration and repository governance.
 
-Out of scope in this milestone: the product itself has no authentication, no tenant data, no
-incident workflows, no AI model or inference endpoint, and no cloud deployment. Reports about
-missing features listed below as “planned” are still welcome as design input, but they are known
-gaps rather than surprises.
+Out of scope in this milestone: the product has no authentication, no customer tenant data, no
+cloud deployment and no production model service. The temporary, explicitly opt-in Kaggle-hosted
+Qwen path is local/development integration only (verified for one incident on 2026-12-18, no
+production SLA); its tunnel URL and bearer key remain local secrets and must never be committed.
+Reports about missing features listed below as “planned” are still welcome as design input, but
+they are known gaps rather than surprises.
 
 ## Security model — what is implemented today
 

@@ -11,4 +11,5 @@ class ModelStatusResponse(BaseModel):
     available: bool
     provider: str = Field(min_length=1, max_length=100)
     model: str | None = Field(default=None, max_length=200)
+    synthetic: bool = False
     reason: str | None = Field(default=None, max_length=500)

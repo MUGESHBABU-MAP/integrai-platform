@@ -104,7 +104,8 @@ decision.
 - [ ] Tests added/updated and relevant checks run successfully (list them in the PR).
 - [ ] Formatting, linting, type checks and production build pass.
 - [ ] No secrets, real credentials or tenant data added.
-- [ ] No AI inference, paid API usage or fake AI output introduced.
+- [ ] No unsanctioned live AI inference, paid API usage or fake AI output introduced (only the
+      explicit ADR-0011 opt-in path; automated tests never call a live model).
 - [ ] Docs/ADRs updated; implemented vs. planned status is accurate.
 - [ ] Security implications considered; new endpoints have an explicit auth/tenant story or are
       documented as not yet protected and not exposed.

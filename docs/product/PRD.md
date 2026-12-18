@@ -21,8 +21,10 @@ face scattered logs, incomplete context and time pressure. IntegrAI is being bui
 - produce structured incident reports.
 
 The long-term vision includes B2B multi-tenancy first, with a simplified B2C experience explored
-later. IntegrAI is independently developing a specialised model through Adaption Labs; dataset
-generation is in progress and no trained model or verified inference endpoint exists yet.
+later. IntegrAI's specialised model was fine-tuned externally with Adaption Labs; dataset
+engineering is complete for 991 validated examples, and one temporary end-to-end inference run was
+verified on 2026-12-18. No production inference service, evaluated accuracy or quality result
+exists yet.
 
 ## 2. Target customers
 
@@ -74,9 +76,9 @@ These are product commitments and design goals, not claims that the current buil
 - Production-oriented backend foundation: validated environment settings, application factory,
   MongoDB client lifecycle, connection validation, structured JSON logging, request ID middleware,
   centralised exception handling with one error envelope, liveness and readiness endpoints.
-- Professional responsive landing page that introduces IntegrAI, states clearly that AI model
-  integration is pending, labels planned capabilities, and shows a live backend connectivity
-  indicator with loading, success and failure states.
+- Professional responsive landing page that introduces IntegrAI, shows the configured model
+  provider's live status (unavailable by default), labels planned capabilities, and shows a live
+  backend connectivity indicator with loading, success and failure states.
 - Docker Compose local stack (MongoDB, API, web) with health checks, persistent volume,
   environment-based configuration, localhost-only port binding, non-root API/web containers and
   least-privilege MongoDB application user.
@@ -164,7 +166,7 @@ outstanding decisions in [EVALUATION_PLAN.md](../model/EVALUATION_PLAN.md).
 
 | Assumption or risk                                                       | Impact                         | Current mitigation / plan                                      |
 | ------------------------------------------------------------------------ | ------------------------------ | -------------------------------------------------------------- |
-| Specialised model is not yet trained or available                        | Core capability blocked        | Model boundary designed and disabled; UI labels integration pending |
+| Specialised model is not hosted as a production service                       | Core capability limited to temporary hosting | Model boundary implemented; temporary Kaggle integration verified for one incident; production hosting and evaluation pending |
 | Adaption Labs credits are limited                                        | Cost of careless development   | No calls in dev/tests/CI; credit budget guard planned          |
 | Incident and log data is highly sensitive                                | Security and trust risk        | No data endpoints yet; tenant isolation, redaction and retention planned before ingestion |
 | Incomplete evidence can produce wrong root causes                        | Dangerous recommendations      | Explicit uncertainty, abstention, safety rubric, human review  |

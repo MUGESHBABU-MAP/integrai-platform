@@ -13,10 +13,12 @@ supersede one.
 | [ADR-0003](0003-api-framework-and-layering.md) | API stack: FastAPI application factory with layered modules and Pydantic Settings | Accepted | 2026-12-17 |
 | [ADR-0004](0004-mongodb-access-and-lifecycle.md) | MongoDB access via async PyMongo with application-owned lifecycle and least-privilege local user | Accepted | 2026-12-17 |
 | [ADR-0005](0005-structured-logging-and-errors.md) | Structured JSON logging, request correlation and a central error envelope | Accepted | 2026-12-17 |
-| [ADR-0006](0006-model-integration-boundary.md) | Model integration boundary: disabled by default, no generic LLM fallback, no synthetic output | Accepted (design only; amended by ADR-0009) | 2026-12-17 |
+| [ADR-0006](0006-model-integration-boundary.md) | Model integration boundary: disabled by default, no generic LLM fallback, no synthetic output | Accepted (amended by ADR-0009, ADR-0010 and ADR-0011; boundary implemented, temporary Qwen integration verified for one incident on 2026-12-18) | 2026-12-17 |
 | [ADR-0007](0007-tenant-isolation-auth-and-rbac.md) | Tenant isolation and OIDC/RBAC as a gate before tenant-owned endpoints | Accepted (design only; local-only exception in ADR-0009) | 2026-12-17 |
 | [ADR-0008](0008-local-container-topology.md) | Local container topology with Docker Compose, health checks and localhost bindings | Accepted | 2026-12-17 |
-| [ADR-0009](0009-incident-workspace-local-tenant-and-model-boundary.md) | Incident workspace with a temporary local tenant and an unavailable-by-default model provider | Accepted (implemented for local incident milestone) | 2026-12-17 |
+| [ADR-0009](0009-incident-workspace-local-tenant-and-model-boundary.md) | Incident workspace with a temporary local tenant and an unavailable-by-default model provider | Accepted (implemented for local incident milestone; amended by ADR-0010 and ADR-0011) | 2026-12-17 |
+| [ADR-0010](0010-deterministic-mock-provider-policy.md) | Deterministic synthetic mock-provider policy: dev-only, opt-in, clearly labelled, never evaluation evidence or fallback | Accepted (implemented for local development; rejected in production) | 2026-12-17 |
+| [ADR-0011](0011-temporary-kaggle-hosting-and-strict-model-response.md) | Temporary Kaggle Qwen hosting and strict model-response contract | Accepted (live end-to-end verified for one incident on 2026-12-18; temporary hosting, no production SLA) | 2026-12-18 |
 
 ## Status values
 

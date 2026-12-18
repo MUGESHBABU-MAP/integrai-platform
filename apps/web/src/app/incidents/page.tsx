@@ -43,7 +43,8 @@ export default function IncidentsPage() {
             <p className="mt-5 max-w-2xl text-sm leading-7 text-slate-300 sm:text-base sm:leading-8">
               Submit technical incidents and track them in this local workspace. Every record is
               stored in MongoDB with a server-owned tenant identifier and an explicit triage state.
-              AI analysis appears only when a verified model provider is configured.
+              Model output appears only when a configured provider is available; synthetic demo
+              output is always labelled.
             </p>
           </div>
         </section>

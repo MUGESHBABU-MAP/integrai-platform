@@ -5,6 +5,7 @@ description = "IntegrAI backend API foundation"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.168.1,<1.0.0",
+    "httpx2>=2.0.0,<3.0.0",
     "pydantic>=2.14.4,<3.0.0",
     "pydantic-settings>=2.16.4,<3.0.0",
     "pymongo>=4.20.3,<5.0.0",
@@ -14,7 +15,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.0.0,<3.0.0",
     "mypy>=2.5.0,<3.0.0",
     "pytest>=9.2.0,<10.0.0",
     "ruff>=0.17.7,<1.0.0",

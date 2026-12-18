@@ -13,10 +13,14 @@ export type ProbableRootCause = {
 };
 
 export type TriageResult = {
+  incident_category: string;
+  severity: Severity;
+  summary: string;
   probable_root_causes: ProbableRootCause[];
   diagnostic_steps: string[];
   recommended_actions: string[];
   missing_information: string[];
+  escalation_required: boolean;
   uncertainty_notes: string[];
 };
 
@@ -24,6 +28,7 @@ export type CompletedTriageState = {
   status: 'completed';
   provider: string;
   model: string;
+  synthetic: boolean;
   reason: string | null;
   result: TriageResult;
 };
@@ -32,6 +37,7 @@ export type IncompleteTriageState = {
   status: 'unavailable' | 'failed';
   provider: string;
   model: string | null;
+  synthetic: boolean;
   reason: string | null;
   result: null;
 };
@@ -46,6 +52,7 @@ export type Incident = {
   severity: Severity;
   service: string | null;
   environment: string | null;
+  raw_logs: string | null;
   status: IncidentStatus;
   created_at: string;
   updated_at: string;
@@ -64,10 +71,11 @@ export type IncidentCreateInput = {
   severity: Severity;
   service: string | null;
   environment: string | null;
+  raw_logs: string | null;
 };
 
 export type IncidentField =
-  'title' | 'description' | 'category' | 'severity' | 'service' | 'environment';
+  'title' | 'description' | 'category' | 'severity' | 'service' | 'environment' | 'raw_logs';
 
 export type FieldErrors = Partial<Record<IncidentField, string>>;
 
@@ -78,6 +86,7 @@ export type IncidentFormValues = {
   severity: string;
   service: string;
   environment: string;
+  raw_logs: string;
 };
 
 export type IncidentFailureKind =
@@ -106,16 +115,66 @@ export type IncidentRequestOptions = {
   signal?: AbortSignal;
 };
 
+const MAX_SHORT_TEXT_LENGTH = 4000;
+const ROOT_CAUSE_KEYS = ['cause', 'evidence', 'confidence'] as const;
+const TRIAGE_RESULT_KEYS = [
+  'incident_category',
+  'severity',
+  'summary',
+  'probable_root_causes',
+  'diagnostic_steps',
+  'recommended_actions',
+  'missing_information',
+  'escalation_required',
+  'uncertainty_notes',
+] as const;
+const TRIAGE_STATE_KEYS = ['status', 'provider', 'model', 'synthetic', 'reason', 'result'] as const;
+const INCIDENT_KEYS = [
+  'id',
+  'title',
+  'description',
+  'category',
+  'severity',
+  'service',
+  'environment',
+  'raw_logs',
+  'status',
+  'created_at',
+  'updated_at',
+  'triage',
+] as const;
+const INCIDENT_LIST_KEYS = ['items', 'total'] as const;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actualKeys = Object.keys(value);
+  return (
+    actualKeys.length === keys.length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  );
 }
 
 export function isSeverity(value: unknown): value is Severity {
   return typeof value === 'string' && (SEVERITIES as readonly string[]).includes(value);
 }
 
+function isBoundedText(value: unknown, maxLength = MAX_SHORT_TEXT_LENGTH): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const length = value.trim().length;
+  return length >= 1 && length <= maxLength;
+}
+
 function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
+  return isBoundedText(value);
+}
+
+function isOptionalBoundedString(value: unknown, maxLength: number): value is string | null {
+  return value === null || (typeof value === 'string' && value.length <= maxLength);
 }
 
 function isTimestamp(value: unknown): value is string {
@@ -138,17 +197,25 @@ function parseArrayWith<T>(value: unknown, parser: (item: unknown) => T | null):
   return parsedItems;
 }
 
-function parseTextList(value: unknown): string[] | null {
-  return parseArrayWith(value, (item) => (isNonEmptyString(item) ? item : null));
+function parseTextList(value: unknown, maxItems = 50): string[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > maxItems) {
+    return null;
+  }
+  return parseArrayWith(value, (item) =>
+    isBoundedText(item, MAX_SHORT_TEXT_LENGTH) ? item : null,
+  );
 }
 
 function parseRootCause(value: unknown): ProbableRootCause | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasExactKeys(value, ROOT_CAUSE_KEYS)) {
     return null;
   }
 
   const { cause, evidence, confidence } = value;
-  if (!isNonEmptyString(cause) || !isNonEmptyString(evidence)) {
+  if (
+    !isBoundedText(cause, MAX_SHORT_TEXT_LENGTH) ||
+    !isBoundedText(evidence, MAX_SHORT_TEXT_LENGTH)
+  ) {
     return null;
   }
   if (confidence !== 'LOW' && confidence !== 'MEDIUM' && confidence !== 'HIGH') {
@@ -159,15 +226,37 @@ function parseRootCause(value: unknown): ProbableRootCause | null {
 }
 
 export function parseTriageResult(value: unknown): TriageResult | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasExactKeys(value, TRIAGE_RESULT_KEYS)) {
     return null;
   }
 
+  const {
+    incident_category: incidentCategory,
+    severity,
+    summary,
+    escalation_required: escalationRequired,
+  } = value;
+  if (
+    !isBoundedText(incidentCategory, MAX_SHORT_TEXT_LENGTH) ||
+    !isSeverity(severity) ||
+    !isBoundedText(summary, MAX_SHORT_TEXT_LENGTH) ||
+    typeof escalationRequired !== 'boolean'
+  ) {
+    return null;
+  }
+
+  if (
+    !Array.isArray(value.probable_root_causes) ||
+    value.probable_root_causes.length < 1 ||
+    value.probable_root_causes.length > 20
+  ) {
+    return null;
+  }
   const probableRootCauses = parseArrayWith(value.probable_root_causes, parseRootCause);
-  const diagnosticSteps = parseTextList(value.diagnostic_steps);
-  const recommendedActions = parseTextList(value.recommended_actions);
-  const missingInformation = parseTextList(value.missing_information);
-  const uncertaintyNotes = parseTextList(value.uncertainty_notes);
+  const diagnosticSteps = parseTextList(value.diagnostic_steps, 50);
+  const recommendedActions = parseTextList(value.recommended_actions, 50);
+  const missingInformation = parseTextList(value.missing_information, 50);
+  const uncertaintyNotes = parseTextList(value.uncertainty_notes, 50);
 
   if (
     !probableRootCauses ||
@@ -180,52 +269,59 @@ export function parseTriageResult(value: unknown): TriageResult | null {
   }
 
   return {
+    incident_category: incidentCategory,
+    severity,
+    summary,
     probable_root_causes: probableRootCauses,
     diagnostic_steps: diagnosticSteps,
     recommended_actions: recommendedActions,
     missing_information: missingInformation,
+    escalation_required: escalationRequired,
     uncertainty_notes: uncertaintyNotes,
   };
 }
 
 export function parseTriageState(value: unknown): TriageState | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasExactKeys(value, TRIAGE_STATE_KEYS)) {
     return null;
   }
 
-  const { status, provider, model, reason, result } = value;
+  const { status, provider, model, synthetic, reason, result } = value;
   if (status !== 'completed' && status !== 'unavailable' && status !== 'failed') {
     return null;
   }
-  if (!isNonEmptyString(provider)) {
+  if (!isBoundedText(provider, MAX_SHORT_TEXT_LENGTH)) {
     return null;
   }
-  if (model !== null && typeof model !== 'string') {
+  if (!isOptionalBoundedString(model, 200)) {
     return null;
   }
-  if (reason !== null && typeof reason !== 'string') {
+  if (typeof synthetic !== 'boolean') {
+    return null;
+  }
+  if (!isOptionalBoundedString(reason, 500)) {
     return null;
   }
 
   if (status === 'completed') {
-    if (!isNonEmptyString(model)) {
+    if (!model) {
       return null;
     }
     const parsedResult = parseTriageResult(result);
     if (!parsedResult) {
       return null;
     }
-    return { status, provider, model, reason, result: parsedResult };
+    return { status, provider, model, synthetic, reason, result: parsedResult };
   }
 
   if (result !== null) {
     return null;
   }
-  return { status, provider, model, reason, result: null };
+  return { status, provider, model, synthetic, reason, result: null };
 }
 
 export function parseIncident(value: unknown): Incident | null {
-  if (!isRecord(value)) {
+  if (!isRecord(value) || !hasExactKeys(value, INCIDENT_KEYS)) {
     return null;
   }
 
@@ -237,6 +333,7 @@ export function parseIncident(value: unknown): Incident | null {
     severity,
     service,
     environment,
+    raw_logs: rawLogs,
     status,
     created_at: createdAt,
     updated_at: updatedAt,
@@ -244,10 +341,10 @@ export function parseIncident(value: unknown): Incident | null {
   } = value;
 
   if (
-    !isNonEmptyString(id) ||
-    !isNonEmptyString(title) ||
-    !isNonEmptyString(description) ||
-    !isNonEmptyString(category) ||
+    !isBoundedText(id, 64) ||
+    !isBoundedText(title, 160) ||
+    !isBoundedText(description, 10000) ||
+    !isBoundedText(category, 100) ||
     !isSeverity(severity) ||
     status !== 'open' ||
     !isTimestamp(createdAt) ||
@@ -255,10 +352,13 @@ export function parseIncident(value: unknown): Incident | null {
   ) {
     return null;
   }
-  if (service !== null && typeof service !== 'string') {
+  if (!isOptionalBoundedString(service, 120)) {
     return null;
   }
-  if (environment !== null && typeof environment !== 'string') {
+  if (!isOptionalBoundedString(environment, 120)) {
+    return null;
+  }
+  if (!isOptionalBoundedString(rawLogs, 20000)) {
     return null;
   }
 
@@ -275,6 +375,7 @@ export function parseIncident(value: unknown): Incident | null {
     severity,
     service,
     environment,
+    raw_logs: rawLogs,
     status,
     created_at: createdAt,
     updated_at: updatedAt,
@@ -283,7 +384,10 @@ export function parseIncident(value: unknown): Incident | null {
 }
 
 export function parseIncidentListPayload(value: unknown): IncidentListPayload | null {
-  if (!isRecord(value) || !Array.isArray(value.items)) {
+  if (!isRecord(value) || !hasExactKeys(value, INCIDENT_LIST_KEYS)) {
+    return null;
+  }
+  if (!Array.isArray(value.items)) {
     return null;
   }
   if (typeof value.total !== 'number' || !Number.isInteger(value.total) || value.total < 0) {
@@ -305,6 +409,7 @@ export function validateIncidentForm(values: IncidentFormValues): FieldErrors {
   const category = values.category.trim();
   const service = values.service.trim();
   const environment = values.environment.trim();
+  const rawLogs = values.raw_logs.trim();
 
   if (!title) {
     errors.title = 'Enter an incident title.';
@@ -342,6 +447,10 @@ export function validateIncidentForm(values: IncidentFormValues): FieldErrors {
     errors.environment = 'Keep the environment to 120 characters or fewer.';
   }
 
+  if (rawLogs.length > 20000) {
+    errors.raw_logs = 'Keep the raw logs to 20,000 characters or fewer.';
+  }
+
   return errors;
 }
 
@@ -352,6 +461,7 @@ export function toIncidentPayload(values: IncidentFormValues): IncidentCreateInp
 
   const service = values.service.trim();
   const environment = values.environment.trim();
+  const rawLogs = values.raw_logs.trim();
 
   return {
     title: values.title.trim(),
@@ -360,6 +470,7 @@ export function toIncidentPayload(values: IncidentFormValues): IncidentCreateInp
     severity: values.severity,
     service: service || null,
     environment: environment || null,
+    raw_logs: rawLogs || null,
   };
 }
 
@@ -414,7 +525,8 @@ function isIncidentField(value: string): value is IncidentField {
     value === 'category' ||
     value === 'severity' ||
     value === 'service' ||
-    value === 'environment'
+    value === 'environment' ||
+    value === 'raw_logs'
   );
 }
 
@@ -607,6 +719,40 @@ export async function createIncident(
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
+      cache: 'no-store',
+    },
+    options,
+  );
+  if (!result.ok) {
+    return result.failure;
+  }
+
+  const { response, body, requestId } = result.exchange;
+  if (!response.ok) {
+    return failureFromResponse(response, body, requestId);
+  }
+
+  const incident = parseIncident(body);
+  if (!incident) {
+    return makeFailure(
+      'unexpected_response',
+      'The API returned an unexpected incident payload.',
+      requestId,
+    );
+  }
+  return { ok: true, incident };
+}
+
+export async function retriageIncident(
+  baseUrl: string,
+  incidentId: string,
+  options: IncidentRequestOptions = {},
+): Promise<IncidentResult> {
+  const result = await requestJson(
+    `${incidentsUrl(baseUrl)}/${encodeURIComponent(incidentId)}/triage`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
       cache: 'no-store',
     },
     options,

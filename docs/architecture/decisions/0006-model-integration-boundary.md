@@ -1,11 +1,21 @@
 # ADR-0006: Model integration boundary — disabled by default, no generic LLM fallback, no synthetic output
 
-- **Status:** Accepted (design only; not implemented)
+- **Status:** Accepted (amended by ADR-0009, ADR-0010 and ADR-0011; boundary implemented, temporary
+  Kaggle Qwen integration verified for one incident on 2026-12-18; no production model service)
 - **Date:** 2026-12-17
 - **Deciders:** Founding engineering team
 - **Amendment:** [ADR-0009](0009-incident-workspace-local-tenant-and-model-boundary.md) records the
   first implementation of this boundary (`ModelProvider` with an unavailable default); the
   integration and live-provider requirements below remain in force.
+- **Amendment:** [ADR-0011](0011-temporary-kaggle-hosting-and-strict-model-response.md) permits a
+  temporary Kaggle-served fine-tuned Qwen adapter for explicit opt-in integration validation
+  behind the same boundary and strict response contract; it is not a production SLA provider, is
+  never a fallback to mock, and does not approve paid generic LLM services.
+- **Amendment:** [ADR-0010](0010-deterministic-mock-provider-policy.md) permits a deterministic,
+  synthetic, dev-only, explicitly opt-in `MockModelProvider` (implemented in Phase 2) that is
+  clearly labelled `synthetic: true`, is never used as evaluation evidence and is never a
+  fallback when real inference fails. Unlabelled, default or production mock output remains
+  prohibited.
 
 ## Context
 

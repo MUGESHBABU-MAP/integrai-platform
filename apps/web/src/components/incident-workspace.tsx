@@ -3,7 +3,12 @@
 import Link from 'next/link';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 
-import { IncidentStatusBadge, SeverityBadge } from '@/components/incident-labels';
+import {
+  IncidentStatusBadge,
+  SeverityBadge,
+  SyntheticOutputBadge,
+  TriageStatusBadge,
+} from '@/components/incident-labels';
 import { getApiBaseUrl } from '@/lib/env';
 import {
   configurationFailure,
@@ -23,6 +28,7 @@ const EMPTY_FORM: IncidentFormValues = {
   severity: 'HIGH',
   service: '',
   environment: '',
+  raw_logs: '',
 };
 
 type ListState =
@@ -192,7 +198,8 @@ export function IncidentWorkspace() {
         </h2>
         <p className="mt-3 text-sm leading-6 text-slate-600">
           Capture the facts responders need. The incident is stored with an explicit triage state;
-          no model output is created unless a verified provider is configured.
+          any output comes from the configured provider and synthetic demo output is always
+          labelled.
         </p>
 
         <form noValidate onSubmit={handleSubmit} className="mt-6">
@@ -300,7 +307,8 @@ export function IncidentWorkspace() {
                   htmlFor="incident-service"
                   className="block text-sm font-medium text-ink-950"
                 >
-                  Service <span className="font-normal text-slate-500">(optional)</span>
+                  Service / source system{' '}
+                  <span className="font-normal text-slate-500">(optional)</span>
                 </label>
                 <input
                   id="incident-service"
@@ -311,7 +319,7 @@ export function IncidentWorkspace() {
                   onChange={(event) => updateField('service', event.target.value)}
                   aria-invalid={fieldErrors.service ? true : undefined}
                   aria-describedby={fieldErrors.service ? 'incident-service-error' : undefined}
-                  placeholder="e.g. checkout-api"
+                  placeholder="e.g. checkout-api or SAP S/4HANA"
                   className={fieldClass(Boolean(fieldErrors.service))}
                 />
                 <FieldError id="incident-service-error" message={fieldErrors.service} />
@@ -340,6 +348,25 @@ export function IncidentWorkspace() {
                 />
                 <FieldError id="incident-environment-error" message={fieldErrors.environment} />
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="incident-raw-logs" className="block text-sm font-medium text-ink-950">
+                Raw logs <span className="font-normal text-slate-500">(optional)</span>
+              </label>
+              <textarea
+                id="incident-raw-logs"
+                name="raw_logs"
+                rows={7}
+                maxLength={20000}
+                value={form.raw_logs}
+                onChange={(event) => updateField('raw_logs', event.target.value)}
+                aria-invalid={fieldErrors.raw_logs ? true : undefined}
+                aria-describedby={fieldErrors.raw_logs ? 'incident-raw-logs-error' : undefined}
+                placeholder="Paste relevant log lines or integration error messages, including timestamps if available."
+                className={`${fieldClass(Boolean(fieldErrors.raw_logs))} resize-y font-mono text-xs`}
+              />
+              <FieldError id="incident-raw-logs-error" message={fieldErrors.raw_logs} />
             </div>
           </fieldset>
 
@@ -467,6 +494,8 @@ export function IncidentWorkspace() {
                       <div className="flex flex-wrap items-center gap-2">
                         <SeverityBadge severity={incident.severity} />
                         <IncidentStatusBadge status={incident.status} />
+                        <TriageStatusBadge status={incident.triage.status} />
+                        {incident.triage.synthetic && <SyntheticOutputBadge />}
                         <span className="text-xs text-slate-500">{incident.category}</span>
                       </div>
                       <h3 className="mt-3 text-base font-semibold leading-6 text-ink-950">

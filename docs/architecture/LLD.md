@@ -1,17 +1,38 @@
 # Low-Level Design — IntegrAI (Phase 1)
 
 - **Status:** describes the code and configuration actually present in this repository as of
-  2026-12-17, plus the incident-workspace milestone. Planned extension points are marked “planned”.
+  2026-12-18, including the incident-workspace milestone and the temporary live-verified Qwen
+  inference integration. Planned extension points are marked “planned”.
 - **Related:** [HLD.md](HLD.md), [ADR index](decisions/README.md),
   [TESTING_STRATEGY.md](../engineering/TESTING_STRATEGY.md),
-  [ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md).
+  [ADR-0009](decisions/0009-incident-workspace-local-tenant-and-model-boundary.md),
+  [ADR-0010](decisions/0010-deterministic-mock-provider-policy.md).
+
+> **Contract update (2026-12-17):** `TriageResult` now matches the nine-field `IncidentTriage`
+> schema (adding `incident_category`, `severity`, `summary`, `escalation_required` and non-empty
+> list constraints). `TriageState`, `ModelProviderInfo` and `ModelStatusResponse` carry
+> `synthetic: bool = False`, propagated from the provider by `IncidentService`; existing stored
+> documents with `result: null` and no `synthetic` field remain valid. The opt-in local-dev
+> `MockModelProvider` (`providers/mock.py`, selected by `INTEGRAI_MODEL_PROVIDER=mock`) is
+> implemented under ADR-0010; it is rejected in production and never used as a fallback.
+> **Temporary Kaggle update (2026-12-18):** `QwenModelProvider` (`providers/qwen.py`, selected by
+> `INTEGRAI_MODEL_PROVIDER=qwen`) implements the same boundary under ADR-0011 with live `/health`
+> probing, bounded async HTTP lifecycle and strict response/output validation. `ModelProvider`
+> now includes `async status()` and `async aclose()`; provider status is live rather than static.
+> Live end-to-end inference was verified for one incident on 2026-12-18 through a temporary
+> authenticated HTTPS Pinggy tunnel (model `Qwen/Qwen3.5-2B`, adapter
+> `mugeshbabu/integrai-incident-intelligence`, incident
+> `25a3a919-7ee4-4c43-a12c-96415a8c9881`); mocked transport tests are still not real inference.
 
 > **Milestone update (2026-12-17):** The incident workspace adds `providers/model.py`,
 > `repositories/incidents.py`, `services/incidents.py`, `schemas/incident.py`, `schemas/model.py`,
 > `api/incidents.py` and `api/model.py` in the API, and the `/incidents`, `/incidents/[id]` routes
-> plus incident components, `lib/incidents.ts` and tests in the web app. Sections 2.1–2.3 and
-> 4.2/5 below include the new settings, wiring and tests; the earlier foundation description
-> remains accurate for the rest.
+> plus incident components, `lib/incidents.ts` and tests in the web app. Optional `raw_logs`
+> (trimmed, up to 20,000 characters, blank becomes `null`) flows through `IncidentCreate`,
+> `StoredIncident`, `IncidentResponse`, `TriageRequest`, the submission form and the detail view;
+> `service` is labelled as the service or source system. Sections 2.1–2.3 and 4.2/5 below include
+> the new settings, wiring and tests; the earlier foundation description remains accurate for the
+> rest.
 
 ## 1. Repository layout
 
@@ -34,13 +55,18 @@ apps/api/
       middleware.py         RequestContextMiddleware
       errors.py             ErrorCode, AppError, handlers, register_exception_handlers()
     db/mongo.py             MongoManager
-    providers/model.py      ModelProvider, TriageRequest, UnavailableModelProvider
+    providers/model.py      ModelProvider, ModelProviderInfo, TriageRequest, UnavailableModelProvider,
+                            ModelUnavailableError, ModelResponseError
+    providers/mock.py       MockModelProvider (opt-in local-dev deterministic synthetic output)
+    providers/qwen.py       QwenModelProvider (opt-in temporary Kaggle endpoint; strict contract)
+    providers/strict_output.py  strict JSON/single-fence parser and TriageResult validation
+    providers/factory.py    create_model_provider (explicit selection; no fallback)
     repositories/incidents.py  IncidentRepository, MongoIncidentRepository, IncidentStorageError
     services/incidents.py   IncidentService
     api/
       dependencies.py       get_mongo_manager/get_app_settings/get_incident_repository/get_model_provider/get_incident_service
       health.py             /health/live, /health/ready
-      incidents.py          /api/v1/incidents (POST, GET, GET /{id})
+      incidents.py          /api/v1/incidents (POST, GET, GET /{id}, POST /{id}/triage)
       model.py              /api/v1/model/status
     schemas/
       incident.py           IncidentCreate, StoredIncident, IncidentResponse, TriageState, TriageResult
@@ -59,8 +85,8 @@ apps/web/
     app/                    layout.tsx, page.tsx, globals.css, icon.svg, incidents/page.tsx, incidents/[id]/page.tsx
     components/             brand, site-header, site-footer, section-intro, capability-card, platform-status,
                             incident-labels, incident-workspace, incident-detail, triage-panel
-    lib/                    env.ts, health.ts, incidents.ts
-  tests/                    setup/helpers/fixtures, env/health/page/platform-status/incident-library/triage/workspace/detail tests
+    lib/                    env.ts, health.ts, model-status.ts, incidents.ts
+  tests/                    setup/helpers/fixtures, env/health/model-status/page/platform-status/incident-library/triage/workspace/detail tests
 ml/                         independent uv project: dataset audit, cleaning, validation, taxonomy, splitting, reports
 docs/ml/                    dataset engineering README and report
 infra/mongo/init.js         idempotent local app-user bootstrap
@@ -80,6 +106,13 @@ Makefile                    developer commands
 | ---------------------------------- | ------------------------------------------------ | ------------------------- | ----- |
 | `app_name`                         | `str`, 1–100                                     | `IntegrAI API`            | FastAPI title |
 | `environment`                      | `Literal["local","test","production"]`           | `local`                   | `production` disables `/docs` and `/openapi.json` |
+| `model_provider`                   | `Literal["unavailable","mock","qwen"]`           | `unavailable`             | Explicit provider selection; `mock` is rejected when `environment=production` (ADR-0010); `qwen` requires base URL, API key and expected adapter (ADR-0011); no silent fallback |
+| `qwen_base_url`                    | `AnyHttpUrl \| None`                             | `None`                    | Required for `qwen`; http(s) URL with no credentials, query or fragment; temporary Kaggle tunnel URL can change |
+| `qwen_api_key`                     | `SecretStr \| None`                              | `None`                    | Required for `qwen`; masked and never logged; blank optional values normalise to `None` |
+| `qwen_expected_adapter`            | `str \| None`, max 300                           | `None`                    | Required for `qwen`; adapter metadata identifier expected from `/predict` |
+| `qwen_expected_model` / `qwen_expected_model_revision` | `str`                         | `Qwen/Qwen3.5-2B` / `15852e8c16360a2fea060d615a32b45270f8a8fc` | Fixed base-model identity verified against `/predict` metadata |
+| `qwen_timeout_seconds`             | `float`, 1–300                                    | `60.0`                    | Bounded `/predict` request timeout |
+| `qwen_health_timeout_seconds`      | `float`, 0.5–30                                   | `5.0`                     | Bounded `/health` probe timeout |
 | `log_level`                        | `Literal["DEBUG","INFO","WARNING","ERROR","CRITICAL"]` | `INFO`              | Before-validator uppercases strings |
 | `host` / `port`                    | `str` / `int` 1–65535                            | `127.0.0.1` / `8000`      | Used by `python -m integrai_api` |
 | `mongodb_uri`                      | `SecretStr`, required                            | —                         | Must start `mongodb://` or `mongodb+srv://`, have a non-empty remainder not starting with `/`, `?`, `#`, and contain no whitespace |
@@ -100,11 +133,12 @@ and the autouse fixture removes ambient `INTEGRAI_*` env vars (keeping `INTEGRAI
 2. Calls `configure_logging(settings)`.
 3. Defines `lifespan`: constructs `MongoManager` from settings, assigns `app.state.mongo` and
    `app.state.incident_repository = MongoIncidentRepository(mongo.database)`, logs `startup`; on
-   shutdown awaits `mongo.close()` and logs `shutdown`.
+   shutdown closes the provider-owned HTTP client via `model_provider.aclose()` when present, then
+   awaits `mongo.close()` and logs `shutdown`.
 4. Creates `FastAPI` with title, version, description, `docs_url="/docs"` and
    `openapi_url="/openapi.json"` only when `environment != "production"`, `redoc_url=None`.
-5. Attaches `resolved_settings` to `app.state.settings` and `UnavailableModelProvider()` to
-   `app.state.model_provider`.
+5. Attaches `resolved_settings` to `app.state.settings` and the explicitly selected provider from
+   `create_model_provider(resolved_settings)` to `app.state.model_provider`.
 6. Adds `CORSMiddleware` (`allow_origins=settings.cors_origins`, `allow_credentials=False`,
    `allow_methods=["GET", "POST"]`, `allow_headers=["Content-Type"]`,
    `expose_headers=["X-Request-ID"]`).
@@ -228,29 +262,50 @@ code). In the Docker image it is passed as build arg to `next build`.
   - `status==='not_ready' || mongodb==='unavailable'` → `{state:'degraded', requestId}`.
   - `AbortError` is re-thrown so callers can ignore cancelled requests.
 
+### 3.3a Model status client (`src/lib/model-status.ts`)
+
+- `parseModelStatusPayload(value)`: runtime-narrows unknown JSON to `{available, provider, model,
+  synthetic, reason}`; `synthetic` defaults to `false` when absent and all other fields are
+  validated, returning `null` otherwise.
+- `fetchModelStatus(baseUrl, {fetchImpl?, signal?})`:
+  - `GET {baseUrl}/api/v1/model/status` with `Accept: application/json`, `cache: 'no-store'`.
+  - Network failure (non-abort) → `{state:'error', reason:'network', requestId:null}`.
+  - Non-OK response (including API error envelopes) → `{state:'error', reason:'api', requestId}`.
+  - Invalid successful payload → `{state:'error', reason:'unexpected_response', requestId}`.
+  - Valid payload → `{state:'loaded', status, requestId}`; `AbortError` is re-thrown.
+
 ### 3.4 Components
 
 | Component        | Type   | Props / behaviour                                                                                 |
 | ---------------- | ------ | ------------------------------------------------------------------------------------------------- |
 | `Brand`, `BrandMark` | server | Inline SVG mark and IntegrAI wordmark                                                          |
-| `SiteHeader`     | server | Sticky header, anchor navigation, persistent “Model integration pending” badge                    |
+| `SiteHeader`     | server | Sticky header, anchor navigation, neutral “Model status” link to `/#platform-status` (no hardcoded pending state) |
 | `SectionIntro`   | server | Eyebrow, heading (with `id` for `aria-labelledby`), description; `inverted` theme                 |
 | `CapabilityCard` | server | Numbered card with mandatory “Planned” badge, description and deliverable list                    |
-| `PlatformStatus` | client | Live readiness card: loading; operational; degraded; unavailable (network / unexpected response / configuration); retry button; request-ID prefix; AI model row hard-coded “Pending” |
+| `PlatformStatus` | client | Live readiness and model-status card: loading; operational; degraded; unavailable (network / unexpected response / configuration); model status API failure; retry button; request-ID prefixes; displays provider, model, availability, synthetic flag and reason from `/api/v1/model/status` |
+| `TriagePanel`    | server | Renders provider/model/synthetic metadata, completed nine-field triage sections, explicit unavailable/failed states, exact `DEMO OUTPUT — SYNTHETIC TRIAGE` warning when `synthetic` is true, and optional re-triage action/loading/error/success feedback |
+| `IncidentDetail` | client | Loads incident detail, supports refresh and guarded “Run triage again” (`POST /api/v1/incidents/{id}/triage`) with duplicate-submission prevention and updates the view from the returned incident |
 
-`PlatformStatus` state: `{phase:'loading'} | {phase:'settled', result: ReadinessResult}` plus an
-`attempt` counter incremented by retry, which re-runs the effect. The effect creates an
+`PlatformStatus` holds separate readiness (`{phase:'loading'} | {phase:'settled', result:
+ReadinessResult}`) and model (`ModelStatusResult`) state plus an `attempt` counter incremented by
+retry, which re-runs the effect and fetches both endpoints in parallel. The effect creates an
 `AbortController`, guards state updates with an `active` flag, and aborts on cleanup. Configuration
-errors caught from `getApiBaseUrl()` map to `reason: 'configuration'` without any network request.
+errors caught from `getApiBaseUrl()` map both results to configuration errors without any network
+request.
+
+`IncidentDetail` tracks re-triage state (`idle`, `running`, `success`, `error`) and a ref guard so
+duplicate submissions cannot be started while a request is in flight; the response replaces the
+incident detail without creating a new incident.
 
 ### 3.5 Page composition (`src/app/page.tsx`)
 
-Sections: skip link; header; hero with headline, description, CTAs, explicit notice that AI
-integration is pending and no inference runs, plus `PlatformStatus`; “Platform blueprint” with four
-planned capability cards and audience chips; “Design commitments” with four principles and the
-planned model path; “Foundation status” with three columns (Built in Phase 1 / In progress or
-planned / Not enabled in this build); footer reiterating “No AI inference enabled”. No fabricated
-statistics, customer logos, analytics or AI outputs appear anywhere.
+Sections: skip link; header with neutral model-status link; hero with headline, description, CTAs,
+a notice that triage follows the configured provider (default unavailable, opt-in local mock output
+clearly labelled synthetic) plus `PlatformStatus`; “Platform blueprint” with four planned
+capability cards and audience chips; “Design commitments” with four principles and the verified
+model path; “Foundation status” with three columns (Built and available / In progress or planned /
+Not enabled in this build); footer reiterating no real AI inference without a verified provider. No
+fabricated statistics, customer logos, analytics or real AI outputs appear anywhere.
 
 ### 3.6 Web dependencies
 
@@ -318,16 +373,21 @@ Backend (`apps/api/tests`): autouse fixture strips ambient env and restores logg
 and `client` fixtures build an isolated app with a stub URI, an in-memory incident repository
 override and `TestClient(raise_server_exceptions=False)`. Unit suites cover settings validation and
 masking, JSON formatter fields/context/exceptions, request IDs and access-log privacy, error
-handlers, incident schema invariants, model-provider boundary behaviour and incident service
-orchestration. Integration suites cover liveness, readiness success/failure via a dependency-
-overridden stub, CORS allow/deny behaviour, incident HTTP endpoints (validation, tenant scoping,
-triage states, storage outage, model status) and live MongoDB tests for ping and incident
-repository round-trip/tenant isolation, gated on `INTEGRAI_TEST_MONGODB_URI` (marked
+handlers, incident schema invariants (including nine-field `TriageResult` constraints, synthetic
+metadata propagation and legacy null-result document compatibility), model-provider boundary
+behaviour and incident service orchestration. Integration suites cover liveness, readiness
+success/failure via a dependency-overridden stub, CORS allow/deny behaviour, incident HTTP
+endpoints (validation, tenant scoping, triage states including synthetic labelling, re-triage,
+storage outage, model status) and live MongoDB tests for ping and incident repository
+round-trip/tenant isolation and triage updates, gated on `INTEGRAI_TEST_MONGODB_URI` (marked
 `integration`). Frontend (`apps/web/tests`): Vitest + jsdom, setup registers jest-dom, cleanup and
-mock restoration; tests cover URL normalisation, readiness parsing/fetching, all `PlatformStatus`
-states including retry, incident parsers/validation/API helpers, the triage panel states, the
-incident workspace (loading/empty/list/validation/submit/errors) and the incident detail view
-(loading/completed/unavailable/failed/not-found/errors), plus page content/status integration.
+mock restoration; tests cover URL normalisation, readiness and model-status parsing/fetching, all
+`PlatformStatus` states including model loading/success/unavailable/API failure and retry, incident
+parsers/validation/API helpers (nine-field and synthetic triage, re-triage success/failure),
+triage panel fields and synthetic warning, the incident workspace
+(loading/empty/list/validation/submit/errors), the incident detail view
+(loading/completed/unavailable/failed/synthetic/not-found/errors, re-triage success/failure and
+duplicate-submission prevention), plus page content/status integration.
 
 ## 6. CI design (`.github/workflows/ci.yml`)
 
@@ -359,7 +419,19 @@ no remote is configured in this milestone.
   interactivity isolated in small client components, add RTL tests for behaviour and copy that
   states implemented vs planned status.
 - **Model gateway (future):** the protocol, typed request/result models and unavailable default
-  adapter already exist in `providers/model.py`. A future Adaption Labs adapter must implement
-  `ModelProvider`, require explicit verified configuration, stay unavailable by default and never
-  fall back to another provider. See ADR-0006/ADR-0009 and `docs/ml/` for the dataset schema and
-  evaluation prerequisites.
+  adapter exist in `providers/model.py`; `TriageResult` is aligned with the nine-field
+  `IncidentTriage` schema and `synthetic` metadata flows through `ModelProviderInfo`,
+  `TriageState` and `ModelStatusResponse`. A future production Adaption Labs adapter must implement
+  `ModelProvider` (including live `status()` and `aclose()`), require explicit verified
+  configuration, stay unavailable by default and never fall back to another provider. The
+  deterministic `MockModelProvider` is permitted only under ADR-0010 (explicit
+  `INTEGRAI_MODEL_PROVIDER=mock` opt-in, dev-only, rejected in production, labelled synthetic,
+  never evaluation evidence and never a fallback). The temporary Kaggle `QwenModelProvider` is
+  permitted only under ADR-0011 (explicit `INTEGRAI_MODEL_PROVIDER=qwen`, bearer-protected
+  `/health` and `/predict`, exact metadata and truncation verification, strict raw-output parsing,
+  bounded async lifecycle, no fallback; Kaggle session expiry, changing tunnel URL and endpoint
+  unavailability are known limits). It was verified live for one incident on 2026-12-18 over a
+  temporary Pinggy HTTPS tunnel; that integration check is not accuracy or evaluation evidence.
+  A future production adapter should replace the temporary Kaggle host behind the same
+  `ModelProvider` contract. See ADR-0006/ADR-0009/ADR-0010/ADR-0011 and `docs/ml/` for the
+  dataset schema and evaluation prerequisites.

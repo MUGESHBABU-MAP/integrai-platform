@@ -6,6 +6,18 @@
 - **Amends:** [ADR-0006](0006-model-integration-boundary.md) (design now partially implemented)
   and [ADR-0007](0007-tenant-isolation-auth-and-rbac.md) (temporary local pre-auth workspace
   exception)
+- **Amended by:** [ADR-0010](0010-deterministic-mock-provider-policy.md) — a deterministic,
+  synthetic, opt-in, dev-only `MockModelProvider` is implemented (Phase 2), clearly labelled
+  `synthetic: true`, rejected in production, never used as evaluation evidence and never used as
+  a fallback. The runtime `TriageResult` is aligned with all nine `IncidentTriage` fields, and
+  `TriageState`/`ModelProviderInfo`/`ModelStatusResponse` carry explicit `synthetic` metadata.
+- **Amended by:** [ADR-0011](0011-temporary-kaggle-hosting-and-strict-model-response.md) — adds an
+  explicitly opt-in temporary Kaggle-hosted `QwenModelProvider` behind the same boundary with
+  live `/health` probing, strict response/metadata validation and no fallback; it remains
+  unavailable by default, is not a production SLA endpoint, and was verified end-to-end for one
+  incident on 2026-12-18 through a temporary authenticated HTTPS Pinggy tunnel (production
+  availability and accuracy remain unverified). `ModelProvider` now also exposes `status()` and
+  `aclose()`.
 
 ## Context
 

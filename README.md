@@ -5,21 +5,35 @@ operations, SRE, engineering, SAP/integration and managed-service teams understa
 failures, reason about probable root causes with explicit uncertainty, recommend safe diagnostic
 steps and produce structured incident reports.
 
-> **Current status: foundation plus incident workspace.** This repository contains a working Next.js
-> frontend, FastAPI backend, MongoDB wiring, Docker Compose stack, automated tests and CI
-> configuration. The incident workspace can submit, store, list and display technical incidents
-> with an explicit triage state. **No AI model is integrated yet:** no trained model or verified
-> inference endpoint exists, the model provider defaults to unavailable, and no AI analysis is
-> fabricated. Dataset engineering for the future model is complete for 991 validated examples; no
-> training or evaluation has been run.
+> **Current status: foundation, incident workspace and verified model integration.** This
+> repository contains a working Next.js frontend, FastAPI backend, MongoDB wiring, Docker Compose
+> stack, automated tests and CI configuration. The incident workspace can submit, store, list and
+> display technical incidents with an explicit triage state. **A real end-to-end inference run
+> through the application succeeded on 2026-12-18** against the fine-tuned `Qwen/Qwen3.5-2B` LoRA
+> adapter (`mugeshbabu/integrai-incident-intelligence`) hosted temporarily in a Kaggle GPU session
+> and reached through an authenticated HTTPS tunnel. A real SAP EWM incident was stored and its
+> completed nine-field triage was persisted and displayed (verified incident ID
+> `25a3a919-7ee4-4c43-a12c-96415a8c9881`). This verifies the integration path only: production
+> availability, accuracy, quality and evaluation remain unverified. The model provider still
+> defaults to unavailable, and no AI analysis is fabricated. The runtime triage result is aligned
+> with the nine-field `IncidentTriage` schema and provider status/triage carry explicit `synthetic`
+> metadata. A deterministic, opt-in, dev-only synthetic `MockModelProvider`
+> ([ADR-0010](docs/architecture/decisions/0010-deterministic-mock-provider-policy.md)) is
+> implemented for local development only; it is clearly labelled synthetic, rejected in
+> production and never counts as real inference or evaluation evidence. The temporary,
+> explicitly opt-in Kaggle-hosted Qwen adapter provider and strict response contract
+> ([ADR-0011](docs/architecture/decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md))
+> are implemented and were verified live for one incident; the endpoint remains temporary, can
+> expire or change URL, and has no production SLA. Dataset engineering is complete for 991
+> validated examples; model accuracy, quality and evaluation have not been established.
 
 ## What exists today
 
 | Area                   | Status in this milestone                                                                                   |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Web application        | Next.js App Router landing page, incident workspace (`/incidents`), incident detail (`/incidents/[id]`), responsive layout, live backend readiness card |
-| Incident workflow      | Submit technical incidents, store in MongoDB, list newest-first with status/severity/category, view details and structured triage display; loading, empty, validation, not-found and error states |
-| Model boundary         | `ModelProvider` protocol with `UnavailableModelProvider` default and `GET /api/v1/model/status`; no inference runs |
+| Web application        | Next.js App Router landing page, incident workspace (`/incidents`), incident detail (`/incidents/[id]`), responsive layout, live readiness and model-status card |
+| Incident workflow      | Submit technical incidents, store in MongoDB, list newest-first with status/severity/category/triage state, view all nine triage fields, run triage again from incident detail, and see a prominent synthetic-output warning for mock output; loading, empty, validation, not-found and error states |
+| Model boundary         | `ModelProvider` protocol with `UnavailableModelProvider` default, opt-in dev-only synthetic `MockModelProvider`, opt-in temporary Kaggle-hosted `QwenModelProvider` with strict response validation, `synthetic` metadata and live availability via `GET /api/v1/model/status`; real Qwen inference verified end-to-end for one incident on 2026-12-18, with production availability and accuracy still unverified |
 | Dataset engineering    | Independent `ml/` uv project (`integrai-ml`): raw-data audit, conservative cleaning, schema validation, taxonomy/severity analysis, grouped splits, leakage checks and reports |
 | API application        | FastAPI app factory, liveness/readiness endpoints, incident endpoints, model status, request IDs, JSON logs, safe error envelope |
 | MongoDB                | Async PyMongo lifecycle manager, tenant-scoped `incidents` collection with tenant-leading indexes, least-privilege application user for local use |
@@ -28,14 +42,40 @@ steps and produce structured incident reports.
 | CI configuration       | GitHub Actions workflow for backend, frontend and Compose validation (not yet executed remotely)           |
 | Documentation          | PRD, HLD, LLD, ADRs (including ADR-0009), threat model, evaluation plan, ML dataset docs, engineering standards |
 
-**Not available today:** AI inference, generated triage, generated incident reports, model
-training, external LLM calls, fake or simulated AI output, authentication provider integration,
-customer tenant management, OIDC/RBAC, log/evidence ingestion, billing, subscriptions and cloud
-deployment. The incident workspace uses a temporary server-owned local tenant for local
+**Not available today:** production-grade or continuously available model hosting, evaluated triage
+accuracy or quality, generated incident reports, model training in this repository, external paid
+LLM calls, production mock/simulated output, authentication provider integration, customer tenant
+management, OIDC/RBAC, log/evidence ingestion, billing, subscriptions and cloud deployment. The
+temporary Kaggle Qwen path is verified for one live incident but remains temporary: the session can
+expire, the tunnel URL can change and there is no production SLA or accuracy evaluation. The
+incident workspace uses a temporary server-owned local tenant for local
 development only (see [Security posture](#security-posture) and
 [ADR-0009](docs/architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md)).
 See [PRD.md](docs/product/PRD.md) for the product boundary and [HLD.md](docs/architecture/HLD.md)
 for the architecture.
+
+### Verified live integration (2026-12-18)
+
+The verified path is:
+
+`Next.js UI → FastAPI backend → bearer-authenticated HTTPS inference API → fine-tuned Qwen3.5-2B + IntegrAI LoRA → strict nine-field validation → MongoDB → incident detail UI`.
+
+| Check | Verified result |
+| --- | --- |
+| Model identity | `Qwen/Qwen3.5-2B`, revision `15852e8c16360a2fea060d615a32b45270f8a8fc`, LoRA adapter `mugeshbabu/integrai-incident-intelligence` |
+| Hosting | Kaggle GPU notebook exposing bearer-protected `/health` and `/predict` through a temporary authenticated HTTPS tunnel (Pinggy); the tunnel URL and bearer key are local-only and not recorded in Git |
+| Local runtime | Docker Compose FastAPI API connected to the remote inference service |
+| `GET /api/v1/model/status` | `available: true`, `provider: "qwen"`, `model: "Qwen/Qwen3.5-2B"`, `synthetic: false`, `reason: null` |
+| Incident submission | HTTP 201 for a SAP S/4HANA → EWM outbound delivery IDoc status 51 incident |
+| Persistence | Incident `25a3a919-7ee4-4c43-a12c-96415a8c9881` stored in MongoDB and retrieved through the API |
+| Triage state | `status: "completed"`, `provider: "qwen"`, `synthetic: false`, `reason: null` |
+| Structured output | All nine schema fields present: 3 root causes, 5 diagnostic steps, 5 recommended actions, 4 missing-information items, 3 uncertainty notes, `escalation_required: true` |
+| UI | Incident detail page rendered the summary, root causes with evidence and confidence, diagnostics, actions, missing information, uncertainty notes and escalation status |
+
+This is integration evidence only. It does not establish production availability, model accuracy,
+quality, safety or evaluation results, and the temporary Kaggle endpoint has no SLA or automated
+renewal. See [ADR-0011](docs/architecture/decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md)
+and the [live runbook](docs/model/KAGGLE_QWEN_E2E_RUNBOOK.md).
 
 ## Technology stack
 
@@ -197,7 +237,17 @@ Real `.env*` files are ignored by Git.
 | `INTEGRAI_LOG_LEVEL`         | `INFO`                                | API log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `INTEGRAI_CORS_ORIGINS`      | `http://localhost:3000`               | Comma-separated browser origins allowed to call the API       |
 | `INTEGRAI_LOCAL_TENANT_ID`   | `local-dev`                           | Server-owned workspace identity for the local incident workspace; not authentication or RBAC |
+| `INTEGRAI_QWEN_BASE_URL`     | blank                                 | Temporary Kaggle tunnel base URL; required only when `INTEGRAI_MODEL_PROVIDER=qwen` |
+| `INTEGRAI_QWEN_API_KEY`      | blank                                 | Bearer token for `/health` and `/predict`; required only for `qwen`, secret and never logged |
+| `INTEGRAI_QWEN_EXPECTED_ADAPTER` | blank                             | Adapter metadata identifier expected from the notebook's `/predict` response; required only for `qwen` |
+| `INTEGRAI_QWEN_TIMEOUT_SECONDS` | `60`                               | Bounded `/predict` timeout (1–300 seconds)                    |
+| `INTEGRAI_QWEN_HEALTH_TIMEOUT_SECONDS` | `5`                         | Bounded `/health` probe timeout (0.5–30 seconds)              |
+| `INTEGRAI_QWEN_EXPECTED_MODEL` / `INTEGRAI_QWEN_EXPECTED_MODEL_REVISION` | `Qwen/Qwen3.5-2B` / `15852e8c16360a2fea060d615a32b45270f8a8fc` | Fixed base model/revision identity verified in `/predict` metadata |
 | `NEXT_PUBLIC_API_BASE_URL`   | `http://localhost:8000`               | Browser-visible API base URL, baked in at web build time      |
+
+Tunnel URLs (Cloudflare Quick Tunnel or Pinggy) are temporary per-session values. The verified
+2026-12-18 run used a Pinggy HTTPS tunnel; that URL and its bearer key are not recorded in Git and
+must never be treated as a permanent endpoint.
 
 ### API settings (`INTEGRAI_*`)
 
@@ -210,6 +260,14 @@ Real `.env*` files are ignored by Git.
 | `INTEGRAI_CORS_ORIGINS`                    | no       | `http://localhost:3000` | One or more http(s) origins; no paths, credentials, queries or fragments |
 | `INTEGRAI_LOCAL_TENANT_ID`                 | no       | `local-dev`             | `^[a-z0-9][a-z0-9_-]{0,63}$`; server-owned workspace identity for the local incident workspace, never accepted from a request |
 | `INTEGRAI_ENVIRONMENT`                     | no       | `local`                 | `local`, `test`, `production`; production disables docs/OpenAPI    |
+| `INTEGRAI_MODEL_PROVIDER`                  | no       | `unavailable`           | `unavailable`, `mock` or `qwen`; `mock` is rejected in production; no provider silently falls back |
+| `INTEGRAI_QWEN_BASE_URL`                   | only for `qwen` | —                | http(s) base URL; rejects credentials, query strings and fragments; the Kaggle tunnel URL can change |
+| `INTEGRAI_QWEN_API_KEY`                    | only for `qwen` | —                | `SecretStr` bearer token; masked in representations and never logged |
+| `INTEGRAI_QWEN_EXPECTED_ADAPTER`           | only for `qwen` | —                | Adapter metadata identifier expected from `/predict`               |
+| `INTEGRAI_QWEN_EXPECTED_MODEL`             | no       | `Qwen/Qwen3.5-2B`       | Expected model metadata; keep unchanged unless approved            |
+| `INTEGRAI_QWEN_EXPECTED_MODEL_REVISION`    | no       | `15852e8c16360a2fea060d615a32b45270f8a8fc` | Expected base-model revision metadata |
+| `INTEGRAI_QWEN_TIMEOUT_SECONDS`            | no       | `60`                    | 1–300 seconds                                                       |
+| `INTEGRAI_QWEN_HEALTH_TIMEOUT_SECONDS`     | no       | `5`                     | 0.5–30 seconds                                                      |
 | `INTEGRAI_LOG_LEVEL`                       | no       | `INFO`                  | Case-insensitive, normalised to upper case                        |
 | `INTEGRAI_HOST` / `INTEGRAI_PORT`          | no       | `127.0.0.1` / `8000`    | Port 1–65535                                                      |
 | `INTEGRAI_APP_NAME`                        | no       | `IntegrAI API`          | 1–100 characters                                                  |
@@ -232,7 +290,8 @@ not-found, validation, configuration and service-unavailable states.
 | `POST /api/v1/incidents`              | `201` incident record                         | Stores the incident; triage runs only when an available provider exists |
 | `GET /api/v1/incidents`               | `200 {"items": [...], "total": n}`            | Newest first, scoped to the server-resolved workspace tenant; returns up to 200 records |
 | `GET /api/v1/incidents/{incident_id}` | `200` incident record                         | Scoped to the workspace tenant; unknown or other-tenant IDs return `404` |
-| `GET /api/v1/model/status`            | `200 {"available": false, ...}` by default    | Reports provider identity, model and reason without pretending inference exists |
+| `POST /api/v1/incidents/{incident_id}/triage` | `200` updated incident record          | Re-runs triage for the existing incident using the configured provider; updates `triage` and `updated_at` without creating a new incident; scoped to the workspace tenant |
+| `GET /api/v1/model/status`            | `200 {"available": false, "synthetic": false, ...}` | Reports provider identity, model, synthetic flag and live availability (`unavailable` default; a configured `qwen` provider probes `/health` with a short timeout) |
 
 Submission fields (`extra` fields are forbidden; client-supplied `tenant_id`, `status`, timestamps
 or `triage` are rejected with `422`):
@@ -243,23 +302,50 @@ or `triage` are rejected with `422`):
 | `description` | Required, trimmed, 10–10,000 characters |
 | `category`    | Required, trimmed, 2–100 characters; stored as supplied (no automatic relabelling) |
 | `severity`    | Required: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` or `UNKNOWN` (case-insensitive input, returned upper case) |
-| `service`     | Optional, trimmed, up to 120 characters; blank becomes `null` |
+| `service`     | Optional, trimmed, up to 120 characters; service or source system; blank becomes `null` |
 | `environment` | Optional, trimmed, up to 120 characters; blank becomes `null` |
+| `raw_logs`    | Optional, trimmed, up to 20,000 characters; newlines preserved; blank becomes `null` |
 
 The API assigns the incident `id` (UUID string), server-owned `tenant_id` (not returned), `status:
 "open"`, UTC timestamps and a `triage` object. Triage states are enforced by schema validation:
 
-- `unavailable` — default while no verified provider exists; `result` is `null`, `model` is `null`,
-  and `reason` explains why no analysis was generated.
-- `failed` — a configured provider was unavailable or errored; the incident is still stored,
-  `result` is `null`, and only a safe generic reason is returned.
+- `unavailable` — default when no provider is explicitly configured; `result` is `null`, `model`
+  is `null`, and `reason` explains why no analysis was generated.
+- `failed` — a configured provider returned an invalid response, invalid/truncated model output,
+  mismatched metadata or an unexpected error; the incident is still stored, `result` is `null`,
+  and only a safe generic reason is returned. Raw output is never repaired, synthesized or logged.
 - `completed` — only from an available provider that returns a model identifier and a structured
-  result: `probable_root_causes` (each with `cause`, `evidence` and `confidence` of `LOW`, `MEDIUM`
-  or `HIGH`), `diagnostic_steps`, `recommended_actions`, `missing_information` and
-  `uncertainty_notes`.
+  result aligned with the nine-field `IncidentTriage` schema: `incident_category`, `severity`,
+  `summary`, `probable_root_causes` (each with `cause`, `evidence` and `confidence` of `LOW`,
+  `MEDIUM` or `HIGH`), `diagnostic_steps`, `recommended_actions`, `missing_information`,
+  `escalation_required` and `uncertainty_notes`. All list fields must be non-empty with bounded
+  lengths and counts; extra fields are rejected. The backend accepts only raw JSON or one
+  surrounding JSON Markdown fence and validates it strictly (no prose extraction, duplicate keys,
+  `NaN`/`Infinity`, trailing data or truncation recovery).
 
-The detail view renders the structured triage panel only for `completed`; `unavailable` and
-`failed` show an explicit explanation and no fabricated analysis sections.
+Every triage state and model-status response includes `synthetic` (default `false`), copied from
+the provider's metadata so deterministic synthetic output can never be mistaken for real
+inference. Existing stored documents with a null result and no `synthetic` field remain valid and
+default to `false`. Selecting `INTEGRAI_MODEL_PROVIDER=mock` in local development enables the
+synthetic `MockModelProvider` (`provider: "mock"`, `model: "mock-incident-triage-v1"`,
+`synthetic: true`); `unavailable` remains the default and `mock` is rejected in production.
+Selecting `INTEGRAI_MODEL_PROVIDER=qwen` requires the temporary Kaggle base URL, API key and
+expected adapter identifier; the provider probes bearer-protected `/health` and calls
+bearer-protected `/predict` with the seven incident context fields, then verifies exact response
+envelope and metadata (`model`, `model_revision`, `adapter`, `hit_max_new_tokens=false`) and strict
+output. It never falls back to mock or unavailable as a substitute provider. Temporary-hosting
+limits are documented in ADR-0011: the Kaggle session can expire, its tunnel URL can change, and
+the endpoint can be asleep, slow, rate-limited or unavailable with no production SLA.
+
+The detail view renders raw logs when supplied and renders the structured nine-field triage panel
+only for `completed`, including a prominent `DEMO OUTPUT — SYNTHETIC TRIAGE` notice and explanation
+whenever `synthetic` is true; `unavailable` and `failed` show an explicit explanation and no
+fabricated analysis sections. Incident detail also provides a “Run triage again” action that posts
+to `POST /api/v1/incidents/{incident_id}/triage`, shows loading and safe error states, prevents
+duplicate submissions while running, and refreshes the detail from the returned incident without
+creating a new record. The landing page status card fetches `GET /api/v1/model/status` and displays
+the configured provider, model, availability, synthetic status and reason, including loading and
+API failure states; it does not assume the mock provider is active.
 
 > **Local pre-authentication limitation:** `INTEGRAI_LOCAL_TENANT_ID` is a temporary server-owned
 > workspace identity for local development, not authentication or customer tenant isolation. The
@@ -276,6 +362,7 @@ The detail view renders the structured triage panel only for `completed`; `unava
 | `POST /api/v1/incidents` | `201` incident record                                    | `422` validation error; `503` `storage_unavailable`            |
 | `GET /api/v1/incidents` | `200` list envelope                                      | `503` `storage_unavailable`                                    |
 | `GET /api/v1/incidents/{id}` | `200` incident record                                | `404` `not_found`; `503` `storage_unavailable`                 |
+| `POST /api/v1/incidents/{id}/triage` | `200` updated incident record                 | `404` `not_found`; `503` `storage_unavailable`                 |
 | `GET /api/v1/model/status` | `200` provider status                                 | —                                                              |
 
 Every response carries an `X-Request-ID` header (a generated UUID). All errors use one envelope:
@@ -349,8 +436,10 @@ make format             # auto-format both applications
 The backend test suite covers configuration, logging, middleware, error handling, incident schema
 invariants, model-provider boundary behavior, incident service orchestration, HTTP incident routes
 and CORS; an additional live MongoDB test verifies incident round-trip, tenant isolation and index
-creation. The frontend suite covers environment validation, readiness, incident parsers/API helpers,
-form validation, the workspace, detail view, triage panel and landing page.
+creation. The frontend suite covers environment validation, readiness and model-status clients,
+incident parsers/API helpers including nine-field and synthetic triage plus re-triage, form
+validation, the workspace, detail view, synthetic warning, re-triage success/failure and duplicate
+submission prevention, triage panel and landing page.
 
 Live MongoDB test example (host port matches Compose mapping; use `27018` if you mapped
 `MONGO_PORT=27018`):
@@ -390,16 +479,40 @@ those controls first (ADR-0007 gate). See [SECURITY.md](SECURITY.md) and
 
 ## AI model boundary
 
-No trained model, verified endpoint or evaluation results exist. The backend implements one
-provider-agnostic internal boundary (`ModelProvider`) with an explicit unavailable default
-(`UnavailableModelProvider`). `GET /api/v1/model/status` reports this state; incident submission
-stores an explicit `unavailable` triage state with no result, and provider failures are recorded as
-`failed` without losing the incident. There is no generic LLM fallback, no canned or synthetic
-output, and no AI inference in this codebase. Development and tests must not consume Adaption Labs
-credits; any future live provider requires approved evaluation thresholds, recorded-fixture tests,
-opt-in configuration, budget guards and security controls. See
+The backend implements one provider-agnostic internal boundary (`ModelProvider`) with an explicit
+unavailable default (`UnavailableModelProvider`). The fine-tuned model is hosted outside this
+repository. A real inference run through the application was verified on 2026-12-18, but no
+production endpoint, accuracy result or evaluation has been established. `GET
+/api/v1/model/status` reports the configured provider and live availability; incident submission
+stores an explicit `unavailable` triage state with no result when unavailable, and provider
+failures or invalid responses are recorded as `failed` without losing the incident. `TriageResult`
+is aligned with the nine-field `IncidentTriage` schema, and provider status, triage state and
+stored incidents carry explicit `synthetic` metadata. There is no generic LLM fallback.
+
+Two explicit opt-in providers exist beyond the unavailable default:
+
+- **Temporary Kaggle-hosted Qwen adapter** (`INTEGRAI_MODEL_PROVIDER=qwen`), governed by
+  [ADR-0011](docs/architecture/decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md).
+  It uses the unchanged base model `Qwen/Qwen3.5-2B` revision
+  `15852e8c16360a2fea060d615a32b45270f8a8fc`, bearer-protected `/health` and `/predict`, bounded
+  async HTTP client lifecycle, live `/health` probing, metadata/truncation verification and
+  strict raw-output parsing before persisting. Mocked transport tests cover provider logic only;
+  a real Kaggle end-to-end run was verified for one incident on 2026-12-18 through a temporary
+  authenticated HTTPS tunnel (Pinggy), whose URL is not a permanent endpoint. Temporary-hosting
+  limits remain: the Kaggle session expires, the tunnel URL changes and the endpoint can sleep or
+  be unavailable; there is no production SLA.
+- **Deterministic synthetic mock** (`INTEGRAI_MODEL_PROVIDER=mock`), governed by
+  [ADR-0010](docs/architecture/decisions/0010-deterministic-mock-provider-policy.md). It is
+  dev-only, clearly labelled `synthetic: true`, rejected in production, never evaluation evidence
+  and never a fallback when another provider fails.
+
+Development and tests must not consume Adaption Labs credits or paid services, must not load the
+model on the local Mac, and must not update evaluation results without actual verified model
+outputs. See
 [ADR-0006](docs/architecture/decisions/0006-model-integration-boundary.md),
-[ADR-0009](docs/architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md)
+[ADR-0009](docs/architecture/decisions/0009-incident-workspace-local-tenant-and-model-boundary.md),
+[ADR-0010](docs/architecture/decisions/0010-deterministic-mock-provider-policy.md),
+[ADR-0011](docs/architecture/decisions/0011-temporary-kaggle-hosting-and-strict-model-response.md)
 and [EVALUATION_PLAN.md](docs/model/EVALUATION_PLAN.md).
 
 ## Documentation map
@@ -410,6 +523,7 @@ and [EVALUATION_PLAN.md](docs/model/EVALUATION_PLAN.md).
 - [docs/architecture/decisions/README.md](docs/architecture/decisions/README.md) — architecture decisions
 - [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md) — threats, controls and gaps
 - [docs/model/EVALUATION_PLAN.md](docs/model/EVALUATION_PLAN.md) — model evaluation and integration requirements
+- [docs/model/KAGGLE_QWEN_E2E_RUNBOOK.md](docs/model/KAGGLE_QWEN_E2E_RUNBOOK.md) — verified live Kaggle Qwen runbook, endpoint contract and repeat-run procedure
 - [docs/ml/README.md](docs/ml/README.md) — ML dataset pipeline overview and reproduction commands
 - [docs/ml/DATASET_ENGINEERING_REPORT.md](docs/ml/DATASET_ENGINEERING_REPORT.md) — dataset audit, cleaning, taxonomy, severity, split, leakage and reproducibility report
 - [docs/engineering/CODING_STANDARDS.md](docs/engineering/CODING_STANDARDS.md)
@@ -419,9 +533,15 @@ and [EVALUATION_PLAN.md](docs/model/EVALUATION_PLAN.md).
 
 ## Known limitations
 
-- **No AI model or inference.** Every incident is stored with triage `unavailable` unless a real
-  provider is wired; no model metrics, weights or endpoint exist. The runtime `TriageResult`
-  covers five triage fields and is not yet aligned with the full dataset `IncidentTriage` schema.
+- **Live integration verified once; no evaluation or production model service.** A real Qwen
+  inference run completed, was persisted and was displayed on 2026-12-18, but there is no
+  evaluated accuracy, quality or safety result and no production endpoint or SLA. Every incident
+  is stored with triage `unavailable` unless a real or explicit mock provider is configured. The
+  runtime `TriageResult` is aligned with the nine-field `IncidentTriage` schema. The opt-in
+  local-dev `MockModelProvider` produces clearly labelled deterministic synthetic output only when
+  explicitly enabled; it is not real inference and is rejected in production. The temporary
+  Kaggle-hosted `QwenModelProvider` remains subject to Kaggle session expiry, changing tunnel URLs
+  and endpoint unavailability, and a single verified incident is not an evaluation dataset.
 - **Incident workspace is local-only and pre-authentication.** `INTEGRAI_LOCAL_TENANT_ID` is a
   server-owned workspace identity, not OIDC/RBAC; the API, web app and MongoDB must stay bound to
   localhost until the identity milestone. Incident listing is capped at 200 newest records and the

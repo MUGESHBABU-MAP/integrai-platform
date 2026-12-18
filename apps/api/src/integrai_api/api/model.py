@@ -19,12 +19,13 @@ router = APIRouter(prefix="/api/v1/model", tags=["model"])
 async def model_status(
     provider: Annotated[ModelProvider, Depends(get_model_provider)],
 ) -> ModelStatusResponse:
-    """Report the configured provider without pretending inference exists."""
+    """Report the configured provider and its current live availability."""
 
-    info = provider.info
+    info = await provider.status()
     return ModelStatusResponse(
         available=info.available,
         provider=info.provider,
         model=info.model,
+        synthetic=info.synthetic,
         reason=info.reason,
     )

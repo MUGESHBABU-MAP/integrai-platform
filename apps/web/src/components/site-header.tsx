@@ -37,11 +37,11 @@ export function SiteHeader() {
           </Link>
           <Link
             href="/#platform-status"
-            className="inline-flex items-center gap-2 rounded-full border border-amber-300/25 bg-amber-300/10 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:border-amber-300/40 hover:bg-amber-300/15"
+            className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white"
           >
-            <span className="size-1.5 rounded-full bg-amber-300" aria-hidden="true" />
-            <span className="hidden sm:inline">Model integration pending</span>
-            <span className="sm:hidden">Model pending</span>
+            <span className="size-1.5 rounded-full bg-signal-300" aria-hidden="true" />
+            <span className="hidden sm:inline">Model status</span>
+            <span className="sm:hidden">Model</span>
           </Link>
         </div>
       </div>

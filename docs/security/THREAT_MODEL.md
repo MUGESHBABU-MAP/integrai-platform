@@ -63,8 +63,10 @@ provider; API ↔ future model endpoint; developer machine ↔ repository/CI; co
   plus client-side requests to the configured API URL.
 - Local MongoDB on `127.0.0.1` with authentication; API/web ports on `127.0.0.1`; `incidents`
   collection stores local workspace records in plaintext on the local volume.
-- No customer-facing authenticated tenant data endpoints, no file uploads, no model inference
-  endpoint and no admin surface.
+- No customer-facing authenticated tenant data endpoints, no file uploads, no production model
+  inference endpoint and no admin surface. The only model path is the explicitly opt-in,
+  temporary Kaggle-hosted Qwen endpoint called by the local API under ADR-0011; it has no
+  production SLA and its bearer key and tunnel URL are local secrets.
 
 ## 5. Threat analysis
 

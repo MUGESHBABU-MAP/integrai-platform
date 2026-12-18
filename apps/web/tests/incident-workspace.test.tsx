@@ -25,6 +25,11 @@ async function fillValidForm() {
     target: { value: '  checkout-api  ' },
   });
   fireEvent.change(screen.getByLabelText(/^Environment/), { target: { value: '   ' } });
+  fireEvent.change(screen.getByLabelText(/^Raw logs/), {
+    target: {
+      value: '  2026-12-17T09:00:00Z ERROR message processing failed\nERROR retry scheduled  ',
+    },
+  });
 }
 
 describe('IncidentWorkspace', () => {
@@ -194,6 +199,7 @@ describe('IncidentWorkspace', () => {
       severity: 'CRITICAL',
       service: 'checkout-api',
       environment: null,
+      raw_logs: '2026-12-17T09:00:00Z ERROR message processing failed\nERROR retry scheduled',
     });
 
     const detailLinks = screen.getAllByRole('link', { name: 'Checkout API latency spike' });
@@ -208,6 +214,7 @@ describe('IncidentWorkspace', () => {
     expect(screen.getByLabelText('Description')).toHaveValue('');
     expect(screen.getByLabelText('Category')).toHaveValue('');
     expect(screen.getByLabelText('Severity')).toHaveValue('HIGH');
+    expect(screen.getByLabelText(/^Raw logs/)).toHaveValue('');
     expect(screen.getByText('1 incident')).toBeInTheDocument();
   });
 

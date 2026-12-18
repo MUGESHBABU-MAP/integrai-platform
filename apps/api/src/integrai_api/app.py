@@ -13,7 +13,7 @@ from integrai_api.core.errors import register_exception_handlers
 from integrai_api.core.logging import configure_logging, logger
 from integrai_api.core.middleware import RequestContextMiddleware
 from integrai_api.db.mongo import MongoManager
-from integrai_api.providers.model import UnavailableModelProvider
+from integrai_api.providers.factory import create_model_provider
 from integrai_api.repositories.incidents import MongoIncidentRepository
 
 
@@ -37,6 +37,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            provider = getattr(app.state, "model_provider", None)
+            if provider is not None and hasattr(provider, "aclose"):
+                await provider.aclose()
             await mongo.close()
             logger.info("application stopped", extra={"event": "shutdown"})
 
@@ -45,8 +48,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=resolved_settings.app_name,
         version=__version__,
         description=(
-            "IntegrAI backend. Incident workspace is enabled; AI inference remains disabled "
-            "until a verified model provider exists."
+            "IntegrAI backend. Incident workspace is enabled. Model-backed triage is explicit "
+            "opt-in: unavailable by default, a dev-only synthetic mock, or a temporary "
+            "Kaggle-hosted Qwen endpoint behind the strict response contract."
         ),
         docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
@@ -54,7 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
-    app.state.model_provider = UnavailableModelProvider()
+    app.state.model_provider = create_model_provider(resolved_settings)
 
     app.add_middleware(
         CORSMiddleware,

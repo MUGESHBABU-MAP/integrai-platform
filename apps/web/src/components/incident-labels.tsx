@@ -46,3 +46,11 @@ export function TriageStatusBadge({ status }: { status: TriageState['status'] })
   const style = TRIAGE_STYLES[status];
   return <span className={`${BADGE_BASE} ${style.className}`}>{style.label}</span>;
 }
+
+export function SyntheticOutputBadge() {
+  return (
+    <span className={`${BADGE_BASE} border-amber-600/25 bg-amber-50 text-amber-900`}>
+      Synthetic demo
+    </span>
+  );
+}

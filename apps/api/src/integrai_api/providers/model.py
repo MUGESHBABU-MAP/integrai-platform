@@ -11,7 +11,11 @@ class ModelProviderError(Exception):
 
 
 class ModelUnavailableError(ModelProviderError):
-    """Raised when a provider cannot serve a request because it is not configured."""
+    """Raised when a provider is not configured or cannot currently be reached."""
+
+
+class ModelResponseError(ModelProviderError):
+    """Raised when a provider response violates metadata or output contracts."""
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,7 @@ class ModelProviderInfo:
     model: str | None
     available: bool
     reason: str | None
+    synthetic: bool = False
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,7 @@ class TriageRequest:
     severity: str
     service: str | None
     environment: str | None
+    raw_logs: str | None = None
 
     @classmethod
     def from_incident(cls, incident: IncidentCreate) -> "TriageRequest":
@@ -46,20 +52,31 @@ class TriageRequest:
             severity=str(incident.severity),
             service=incident.service,
             environment=incident.environment,
+            raw_logs=incident.raw_logs,
         )
 
 
 class ModelProvider(Protocol):
-    """Contract implemented by future verified model adapters."""
+    """Contract implemented by verified model adapters and explicit local providers."""
 
     @property
     def info(self) -> ModelProviderInfo:
-        """Return provider identity and availability."""
+        """Return provider identity and configured metadata."""
+
+        ...
+
+    async def status(self) -> ModelProviderInfo:
+        """Return current availability, probing the endpoint when applicable."""
 
         ...
 
     async def triage(self, request: TriageRequest) -> TriageResult:
         """Return structured triage or raise a provider error."""
+
+        ...
+
+    async def aclose(self) -> None:
+        """Release provider-owned resources during application shutdown."""
 
         ...
 
@@ -76,12 +93,19 @@ class UnavailableModelProvider:
         model=None,
         available=False,
         reason="No trained model or verified inference endpoint is configured.",
+        synthetic=False,
     )
 
     @property
     def info(self) -> ModelProviderInfo:
         return self._INFO
 
+    async def status(self) -> ModelProviderInfo:
+        return self._INFO
+
     async def triage(self, request: TriageRequest) -> TriageResult:
         del request
         raise ModelUnavailableError(self._INFO.reason or "Model provider is unavailable.")
+
+    async def aclose(self) -> None:
+        return None
