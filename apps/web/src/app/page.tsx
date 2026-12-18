@@ -283,9 +283,9 @@ export default function HomePage() {
                   </span>{' '}
                   The default model provider is unavailable. Local development can opt into a
                   deterministic mock provider whose output is always labelled as synthetic demo data
-                  — never real model inference. An explicitly configured temporary Kaggle-hosted
-                  Qwen endpoint can be opted into for integration validation (no production SLA).
-                  Live provider status is shown below.
+                  — never real model inference. The opt-in temporary Kaggle-hosted Qwen endpoint is
+                  live-verified for integration, with no production SLA. Live provider status is
+                  shown below.
                 </p>
               </div>
             </div>
@@ -413,7 +413,7 @@ export default function HomePage() {
               id="status-title"
               eyebrow="Workspace status"
               title="A real foundation, with the boundaries made visible."
-              description="The engineering base and first incident workflow are available. This page reports actual service health and clearly separates what is built from what is planned."
+              description="The engineering base, incident workflow and an opt-in live-verified model integration are available. This page reports actual service health and clearly separates what is built from what is planned."
             />
 
             <div className="mt-12 grid gap-5 lg:grid-cols-3">
@@ -426,6 +426,7 @@ export default function HomePage() {
                   'Next.js and FastAPI applications with a local Docker Compose stack',
                   'Incident submission, MongoDB storage, listing, detail and re-triage actions',
                   'Nine-field triage display with explicit completed, unavailable and failed states',
+                  'Opt-in, live-verified Qwen inference through the fine-tuned Qwen3.5-2B + IntegrAI LoRA adapter on a temporary Kaggle GPU endpoint',
                   'Model status reporting and synthetic demo-output labelling for the opt-in mock provider',
                   'An unavailable-by-default model provider boundary with no generic LLM fallback',
                   'API health checks, JSON logs, request IDs and safe error responses',
@@ -438,8 +439,8 @@ export default function HomePage() {
                 badge="Planned"
                 description="Work that is underway or documented as design, but not yet available as a feature."
                 items={[
-                  'Specialised model training and evaluation; dataset engineering and splits are complete',
-                  'Verified model endpoint and evaluation thresholds; both remain open decisions',
+                  'Quantitative model quality evaluation is pending; no accuracy, benchmark or human-review results exist yet',
+                  'Permanent GPU inference hosting and a production availability target to replace the temporary Kaggle endpoint',
                   'OIDC authentication and tenant-scoped RBAC architecture',
                   'Log and evidence ingestion and broader incident lifecycle management',
                 ]}
@@ -450,7 +451,6 @@ export default function HomePage() {
                 badge="Unavailable"
                 description="Deliberately off by default."
                 items={[
-                  'Production-grade AI inference and model evaluation',
                   'Generated incident reports',
                   'Authentication provider integration and customer tenant management',
                   'Billing and subscriptions',
@@ -463,8 +463,9 @@ export default function HomePage() {
               <code className="font-mono text-slate-600">/health/ready</code> and{' '}
               <code className="font-mono text-slate-600">/api/v1/model/status</code> endpoints from
               your browser. Readiness reports infrastructure health only, and model status reports
-              the configured provider and whether its output is synthetic; neither is a measure of
-              model quality or product readiness. The workspace stores incidents through{' '}
+              the configured provider and whether its output is synthetic. A live provider status
+              confirms endpoint connectivity, not validated accuracy, production availability or
+              product readiness. The workspace stores incidents through{' '}
               <code className="font-mono text-slate-600">/api/v1/incidents</code> for the configured
               local workspace tenant.
             </p>

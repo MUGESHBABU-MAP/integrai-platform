@@ -301,11 +301,15 @@ incident detail without creating a new incident.
 
 Sections: skip link; header with neutral model-status link; hero with headline, description, CTAs,
 a notice that triage follows the configured provider (default unavailable, opt-in local mock output
-clearly labelled synthetic) plus `PlatformStatus`; “Platform blueprint” with four planned
+clearly labelled synthetic, and an opt-in temporary Kaggle Qwen endpoint that is live-verified for
+integration with no production SLA) plus `PlatformStatus`; “Platform blueprint” with four planned
 capability cards and audience chips; “Design commitments” with four principles and the verified
 model path; “Foundation status” with three columns (Built and available / In progress or planned /
-Not enabled in this build); footer reiterating no real AI inference without a verified provider. No
-fabricated statistics, customer logos, analytics or real AI outputs appear anywhere.
+Not enabled by default). The capability columns classify live-verified Qwen inference as built,
+quantitative evaluation and permanent GPU hosting as planned, and generated reports, auth/tenant
+management and billing as unavailable. The footer reiterates no real AI inference without a
+verified provider. The landing page shows no fabricated statistics, customer logos or analytics;
+real model output appears only in the incident detail view when the configured provider returns it.
 
 ### 3.6 Web dependencies
 
